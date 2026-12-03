@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interviewer - Coding Challenge Platform</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://unpkg.com/vue-router@4/dist/vue-router.global.js"></script>
+    <link rel="stylesheet" href="/css/style.css">
+    <style>
+        [v-cloak] {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+<div id="app" v-cloak>
+    <router-view></router-view>
+</div>
+
+<script src="/js/components/LoginComponent.js"></script>
+<script src="/js/components/RegisterComponent.js"></script>
+<script src="/js/components/DashboardComponent.js"></script>
+<script src="/js/router.js" type="module"></script>
+
+<script>
+const { createApp } = Vue;
+const { createRouter, createWebHistory } = VueRouter;
+
+// Define the router
+const router = createRouter({
+    history: createWebHistory(),
+    routes: [
+        {
+            path: '/',
+            redirect: '/dashboard'
+        },
+        {
+            path: '/login',
+            name: 'Login',
+            component: LoginComponent,
+            meta: { requiresAuth: false }
+        },
+        {
+            path: '/register',
+            name: 'Register',
+            component: RegisterComponent,
+            meta: { requiresAuth: false }
+        },
+        {
+            path: '/dashboard',
+            name: 'Dashboard',
+            component: DashboardComponent,
+            meta: { requiresAuth: true }
+        }
+    ]
+});
+
+// Router guard
+router.beforeEach((to, from, next) => {
+    const isAuthenticated = localStorage.getItem('authenticated') === 'true';
+
+    if (to.meta.requiresAuth && !isAuthenticated) {
+        next('/login');
+    } else if ((to.path === '/login' || to.path === '/register') && isAuthenticated) {
+        next('/dashboard');
+    } else {
+        next();
+    }
+});
+
+createApp({}).use(router).mount('#app');
+</script>
+</body>
+</html>
