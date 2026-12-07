@@ -1,8 +1,8 @@
-package com.interviewer.hk.controller;
+package interviewer.inw.controller;
 
 import jakarta.validation.Valid;
-import com.interviewer.hk.user.User;
-import com.interviewer.hk.user.UserService;
+import interviewer.inw.user.User;
+import interviewer.inw.user.UserService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;

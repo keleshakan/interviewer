@@ -1,4 +1,4 @@
-package com.interviewer.hk.user;
+package interviewer.inw.user;
 
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;

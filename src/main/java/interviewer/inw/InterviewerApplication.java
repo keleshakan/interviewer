@@ -1,13 +1,13 @@
-package com.interviewer.hk;
+package interviewer.inw;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
 @SpringBootApplication
-public class HkApplication {
+public class InterviewerApplication {
 
 	public static void main(String[] args) {
-		SpringApplication.run(HkApplication.class, args);
+		SpringApplication.run(InterviewerApplication.class, args);
 	}
 
 }

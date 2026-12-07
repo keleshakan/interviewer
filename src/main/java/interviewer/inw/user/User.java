@@ -1,4 +1,4 @@
-package com.interviewer.hk.user;
+package interviewer.inw.user;
 
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotBlank;

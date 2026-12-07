@@ -1,4 +1,4 @@
-package com.interviewer.hk.user;
+package interviewer.inw.user;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;

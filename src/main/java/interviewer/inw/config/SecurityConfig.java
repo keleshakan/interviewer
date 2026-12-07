@@ -1,4 +1,4 @@
-package com.interviewer.hk.config;
+package interviewer.inw.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
