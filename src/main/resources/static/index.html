@@ -18,10 +18,13 @@
     <router-view></router-view>
 </div>
 
+<script src="/js/components/AppNavbar.js"></script>
 <script src="/js/components/LoginComponent.js"></script>
 <script src="/js/components/RegisterComponent.js"></script>
 <script src="/js/components/DashboardComponent.js"></script>
-<script src="/js/router.js" type="module"></script>
+<script src="/js/components/SeniorityComponent.js"></script>
+<script src="/js/components/AssessmentComponent.js"></script>
+<script src="/js/components/SettingsComponent.js"></script>
 
 <script>
 const { createApp } = Vue;
@@ -51,6 +54,24 @@ const router = createRouter({
             path: '/dashboard',
             name: 'Dashboard',
             component: DashboardComponent,
+            meta: { requiresAuth: true }
+        },
+        {
+            path: '/interview/seniority',
+            name: 'Seniority',
+            component: SeniorityComponent,
+            meta: { requiresAuth: true }
+        },
+        {
+            path: '/interview/assessment',
+            name: 'Assessment',
+            component: AssessmentComponent,
+            meta: { requiresAuth: true }
+        },
+        {
+            path: '/settings',
+            name: 'Settings',
+            component: SettingsComponent,
             meta: { requiresAuth: true }
         }
     ]
