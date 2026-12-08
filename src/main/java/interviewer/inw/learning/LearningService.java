@@ -33,19 +33,27 @@ public class LearningService {
         this.userRepository = userRepository;
     }
 
-    /** Saves a graded assessment so it shows up on the user's "Learn from Mistakes" page. */
+    /**
+     * Saves a submitted assessment: the graded multiple-choice questions, plus the coding and classic answers as
+     * PENDING evaluations for background grading.
+     *
+     * @return the id of the saved result
+     */
     @Transactional
-    public void record(String username, Seniority seniority, List<GradedQuestion> graded) {
+    public Long record(String username, Seniority seniority, List<GradedQuestion> graded,
+                       String codingAnswer, String classicAnswer) {
         User user = findUser(username);
         int correct = (int) graded.stream().filter(GradedQuestion::correct).count();
         AssessmentResult result = new AssessmentResult(user, seniority, correct, graded.size(), Instant.now());
         for (int i = 0; i < graded.size(); i++) {
             GradedQuestion g = graded.get(i);
             GeneratedAssessment.MultipleChoiceQuestion q = g.question();
-            result.addAttempt(new QuestionAttempt(i + 1, q.topic(), q.scenario(), q.question(),
+            result.addAttempt(new QuestionAttempt(i + 1, q.topic(), q.scenario(), q.code(), q.question(),
                     optionText(q, g.answer()), q.options().get(q.correctOptionIndex()), g.correct(), q.explanation()));
         }
-        resultRepository.save(result);
+        result.addEvaluation(new AnswerEvaluation(AnswerType.CODING, codingAnswer));
+        result.addEvaluation(new AnswerEvaluation(AnswerType.CLASSIC, classicAnswer));
+        return resultRepository.save(result).getId();
     }
 
     @Transactional(readOnly = true)

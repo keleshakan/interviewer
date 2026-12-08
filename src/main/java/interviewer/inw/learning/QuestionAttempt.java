@@ -28,6 +28,10 @@ public class QuestionAttempt {
     @Column(columnDefinition = "TEXT")
     private String scenario;
 
+    /** The question's code snippet; null when it has none. */
+    @Column(columnDefinition = "TEXT")
+    private String code;
+
     @Column(nullable = false, columnDefinition = "TEXT")
     private String question;
 
@@ -47,11 +51,12 @@ public class QuestionAttempt {
     protected QuestionAttempt() {
     }
 
-    public QuestionAttempt(int questionNumber, String topic, String scenario, String question, String yourAnswer,
-                           String correctAnswer, boolean correct, String explanation) {
+    public QuestionAttempt(int questionNumber, String topic, String scenario, String code, String question,
+                           String yourAnswer, String correctAnswer, boolean correct, String explanation) {
         this.questionNumber = questionNumber;
         this.topic = topic;
         this.scenario = scenario;
+        this.code = code;
         this.question = question;
         this.yourAnswer = yourAnswer;
         this.correctAnswer = correctAnswer;
@@ -81,6 +86,10 @@ public class QuestionAttempt {
 
     public String getScenario() {
         return scenario;
+    }
+
+    public String getCode() {
+        return code;
     }
 
     public String getQuestion() {

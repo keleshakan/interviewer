@@ -38,6 +38,10 @@ public class AssessmentResult {
     @OrderBy("questionNumber")
     private List<QuestionAttempt> attempts = new ArrayList<>();
 
+    /** The coding and classic answers, graded in the background after submitting. */
+    @OneToMany(mappedBy = "result", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<AnswerEvaluation> evaluations = new ArrayList<>();
+
     protected AssessmentResult() {
     }
 
@@ -52,6 +56,11 @@ public class AssessmentResult {
     public void addAttempt(QuestionAttempt attempt) {
         attempt.setResult(this);
         attempts.add(attempt);
+    }
+
+    public void addEvaluation(AnswerEvaluation evaluation) {
+        evaluation.setResult(this);
+        evaluations.add(evaluation);
     }
 
     public Long getId() {
@@ -80,5 +89,9 @@ public class AssessmentResult {
 
     public List<QuestionAttempt> getAttempts() {
         return attempts;
+    }
+
+    public List<AnswerEvaluation> getEvaluations() {
+        return evaluations;
     }
 }

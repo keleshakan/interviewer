@@ -886,6 +886,96 @@ pre {
     color: var(--danger);
 }
 
+/* Code snippet of a multiple-choice question: keep indentation, scroll long lines instead of wrapping */
+.code-snippet {
+    margin-bottom: 1.25rem;
+    padding: 1rem 1.25rem;
+    font-family: 'Cascadia Code', Consolas, 'Courier New', monospace;
+    font-size: 0.9rem;
+    line-height: 1.55;
+    white-space: pre;
+    tab-size: 4;
+}
+
+.info-section .editor-hint {
+    margin-bottom: 0.5rem;
+    font-size: 0.85rem;
+}
+
+/* Coding and classic grades on the result page */
+.evaluation-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+    text-align: left;
+}
+
+.evaluation-card {
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    background: var(--bg);
+}
+
+.evaluation-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+    margin-bottom: 0.5rem;
+}
+
+.info-section .evaluation-head h3 {
+    margin: 0;
+    font-size: 1.05rem;
+}
+
+.evaluation-score {
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: var(--primary);
+    white-space: nowrap;
+}
+
+.evaluation-max {
+    font-size: 0.9rem;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.evaluation-pending {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.spinner.spinner-sm {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    border-width: 3px;
+    flex-shrink: 0;
+}
+
+.evaluation-pending p,
+.evaluation-note,
+.evaluation-meta {
+    font-size: 0.9rem;
+    color: var(--text-muted);
+}
+
+.evaluation-meta {
+    font-weight: 600;
+}
+
+.info-section .evaluation-feedback {
+    margin-top: 0.5rem;
+    font-size: 0.95rem;
+    line-height: 1.5;
+    color: var(--text);
+}
+
 /* Learn from Mistakes */
 .learning .info-section {
     margin-bottom: 1.5rem;

@@ -1,4 +1,7 @@
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
+// The coding and classic answers are graded in the background; poll for the result.
+const GRADING_POLL_INTERVAL_MS = 5000;
+const GRADING_POLL_TIMEOUT_MS = 15 * 60 * 1000;
 
 const AssessmentComponent = {
     components: { AppNavbar },
@@ -61,6 +64,7 @@ const AssessmentComponent = {
                                 <span class="topic-chip">{{ currentQuestion.topic }}</span>
                             </div>
                             <p v-if="currentQuestion.scenario" class="scenario">{{ currentQuestion.scenario }}</p>
+                            <pre v-if="currentQuestion.code" class="code-snippet"><code>{{ currentQuestion.code }}</code></pre>
                             <p class="question-text">{{ currentQuestion.question }}</p>
 
                             <div role="radiogroup">
@@ -92,6 +96,8 @@ const AssessmentComponent = {
                             <div class="coding-layout">
                                 <div class="problem-panel">
                                     <h3>{{ assessment.codingQuestion.title }}</h3>
+                                    <p v-if="assessment.codingQuestion.scenario" class="scenario">{{ assessment.codingQuestion.scenario }}</p>
+                                    <p class="label">Your task</p>
                                     <p class="prewrap">{{ assessment.codingQuestion.description }}</p>
                                     <p class="label">Example input</p>
                                     <pre>{{ assessment.codingQuestion.exampleInput }}</pre>
@@ -102,6 +108,10 @@ const AssessmentComponent = {
                                 </div>
                                 <div class="editor-panel">
                                     <p class="label">Your solution (Java)</p>
+                                    <p v-if="assessment.codingQuestion.hasTests && !result" class="editor-hint">
+                                        Your program is compiled and run against hidden test inputs.
+                                        Keep the way it reads the input and prints the result.
+                                    </p>
                                     <textarea class="code-editor" v-model="codingAnswer" spellcheck="false"
                                               @keydown.tab="insertTab" :readonly="!!result"></textarea>
                                 </div>
@@ -116,7 +126,8 @@ const AssessmentComponent = {
                         </section>
 
                         <section v-if="section === 'classic'" class="info-section">
-                            <p class="question-text">{{ assessment.classicQuestion }}</p>
+                            <p v-if="assessment.classicQuestion.scenario" class="scenario">{{ assessment.classicQuestion.scenario }}</p>
+                            <p class="question-text">{{ assessment.classicQuestion.question }}</p>
                             <textarea class="text-answer" v-model="classicAnswer"
                                       placeholder="Write your answer here…" :readonly="!!result"></textarea>
 
@@ -159,7 +170,36 @@ const AssessmentComponent = {
                                 </button>
                             </div>
 
-                            <p>Your coding and classic answers were submitted. They are not graded yet.</p>
+                            <div class="evaluation-grid">
+                                <div v-for="part in evaluationParts" :key="part.key" class="evaluation-card">
+                                    <div class="evaluation-head">
+                                        <h3>{{ part.label }}</h3>
+                                        <span v-if="part.state === 'done'" class="evaluation-score">
+                                            {{ part.data.score }}<span class="evaluation-max">/100</span>
+                                        </span>
+                                    </div>
+                                    <div v-if="part.state === 'pending'" class="evaluation-pending">
+                                        <span class="spinner spinner-sm"></span>
+                                        <p>Grading… this can take a few minutes.</p>
+                                    </div>
+                                    <p v-else-if="part.state === 'slow'" class="evaluation-note">
+                                        Grading is taking longer than usual. Your grade will be saved when it finishes.
+                                    </p>
+                                    <p v-else-if="part.state === 'failed'" class="evaluation-note">
+                                        This part could not be graded automatically.
+                                    </p>
+                                    <template v-else>
+                                        <p v-if="part.data.testsTotal" class="evaluation-meta">
+                                            Tests passed: {{ part.data.testsPassed }} / {{ part.data.testsTotal }}
+                                        </p>
+                                        <p v-if="part.data.qualityScore != null" class="evaluation-meta">
+                                            Code quality: {{ part.data.qualityScore }} / 10
+                                        </p>
+                                        <p v-if="part.data.feedback" class="evaluation-feedback">{{ part.data.feedback }}</p>
+                                    </template>
+                                </div>
+                            </div>
+
                             <p>Your results were saved. <router-link to="/learn" class="link">See feedback by topic in Learn from Mistakes →</router-link></p>
 
                             <div class="page-footer">
@@ -187,7 +227,11 @@ const AssessmentComponent = {
             confirmingSubmit: false,
             submitting: false,
             submitError: '',
-            result: null
+            result: null,
+            evaluation: null,
+            pollTimer: null,
+            pollId: 0,
+            pollTimedOut: false
         };
     },
     computed: {
@@ -225,6 +269,27 @@ const AssessmentComponent = {
         inProgress() {
             return !!this.assessment && !this.result;
         },
+        evaluationParts() {
+            return [
+                { key: 'coding', label: 'Coding' },
+                { key: 'classic', label: 'Classic Question' }
+            ].map(part => {
+                // undefined: not loaded yet; null: the server has no grading for this part.
+                const data = this.evaluation ? this.evaluation[part.key] : undefined;
+                let state;
+                if (data === null || (data && data.status === 'FAILED')) {
+                    state = 'failed';
+                } else if (data && data.status === 'DONE') {
+                    state = 'done';
+                } else {
+                    state = this.pollTimedOut ? 'slow' : 'pending';
+                }
+                return { ...part, data, state };
+            });
+        },
+        gradingFinished() {
+            return this.evaluationParts.every(part => part.state === 'done' || part.state === 'failed');
+        },
         steps() {
             const review = !!this.result;
             const steps = [
@@ -235,11 +300,11 @@ const AssessmentComponent = {
                 },
                 {
                     key: 'coding', label: 'Coding', enabled: review || this.allAnswered, done: this.codingEdited,
-                    meta: review ? 'Not graded yet' : (this.codingEdited ? 'Answered' : 'Not answered')
+                    meta: review ? this.gradeMeta('coding') : (this.codingEdited ? 'Answered' : 'Not answered')
                 },
                 {
                     key: 'classic', label: 'Classic Question', enabled: review || this.allAnswered, done: this.classicAnswered,
-                    meta: review ? 'Not graded yet' : (this.classicAnswered ? 'Answered' : 'Not answered')
+                    meta: review ? this.gradeMeta('classic') : (this.classicAnswered ? 'Answered' : 'Not answered')
                 }
             ];
             if (review) {
@@ -260,6 +325,8 @@ const AssessmentComponent = {
             this.error = '';
             this.assessment = null;
             this.result = null;
+            this.stopPolling();
+            this.evaluation = null;
             this.section = 'mc';
             this.mcIndex = 0;
             this.confirmingSubmit = false;
@@ -309,12 +376,55 @@ const AssessmentComponent = {
                 }
                 this.result = data;
                 this.openSection('result');
+                this.startPolling();
             } catch (e) {
                 console.error('Submit error:', e);
                 this.submitError = 'Could not reach the server. Please try again.';
             } finally {
                 this.submitting = false;
             }
+        },
+        startPolling() {
+            this.stopPolling();
+            this.evaluation = null;
+            this.pollTimedOut = false;
+            this.pollEvaluation(this.pollId, Date.now());
+        },
+        stopPolling() {
+            // A new id makes any request still in flight drop its result and stop.
+            this.pollId++;
+            clearTimeout(this.pollTimer);
+            this.pollTimer = null;
+        },
+        async pollEvaluation(id, startedAt) {
+            try {
+                const response = await fetch(`/api/assessment/results/${this.result.resultId}/evaluation`, {
+                    credentials: 'include'
+                });
+                if (id !== this.pollId) return;
+                if (this.handleUnauthorized(response)) return;
+                if (response.ok) {
+                    const data = await response.json();
+                    if (id !== this.pollId) return;
+                    this.evaluation = data;
+                }
+            } catch (e) {
+                // A network hiccup: keep polling.
+                console.error('Evaluation error:', e);
+                if (id !== this.pollId) return;
+            }
+            if (this.gradingFinished) return;
+            if (Date.now() - startedAt >= GRADING_POLL_TIMEOUT_MS) {
+                this.pollTimedOut = true;
+                return;
+            }
+            this.pollTimer = setTimeout(() => this.pollEvaluation(id, startedAt), GRADING_POLL_INTERVAL_MS);
+        },
+        gradeMeta(key) {
+            const part = this.evaluationParts.find(p => p.key === key);
+            if (part.state === 'done') return `${part.data.score}/100`;
+            if (part.state === 'failed') return 'Not graded';
+            return 'Grading…';
         },
         handleUnauthorized(response) {
             if (response.status !== 401) return false;
@@ -392,5 +502,6 @@ const AssessmentComponent = {
     },
     unmounted() {
         window.removeEventListener('beforeunload', this.warnBeforeUnload);
+        this.stopPolling();
     }
 };

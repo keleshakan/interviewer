@@ -13,9 +13,11 @@ public record GeneratedAssessment(
         ClassicQuestion classicQuestion
 ) implements Serializable {
 
+    /** {@code scenario} (the story) and {@code code} (a code snippet) are null when the question has none. */
     public record MultipleChoiceQuestion(
             String topic,
             String scenario,
+            String code,
             String question,
             List<String> options,
             int correctOptionIndex,
@@ -23,17 +25,30 @@ public record GeneratedAssessment(
     ) implements Serializable {
     }
 
+    /**
+     * A program that reads standard input and writes standard output. {@code referenceSolution} and
+     * {@code testCases} are only used for grading and never sent to the browser. {@code testCases} is empty when
+     * no reliable tests could be built; the AI review then also judges correctness.
+     */
     public record CodingQuestion(
             String title,
+            String scenario,
             String description,
             String exampleInput,
             String exampleOutput,
             String constraints,
-            String starterCode
+            String starterCode,
+            String referenceSolution,
+            List<TestCase> testCases
     ) implements Serializable {
     }
 
+    /** A hidden test: {@code expectedOutput} is what the reference solution printed for {@code input}. */
+    public record TestCase(String input, String expectedOutput) implements Serializable {
+    }
+
     public record ClassicQuestion(
+            String scenario,
             String question,
             List<String> expectedPoints
     ) implements Serializable {

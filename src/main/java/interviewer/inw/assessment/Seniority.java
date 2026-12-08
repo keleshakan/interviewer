@@ -6,17 +6,26 @@ import java.util.Optional;
 public enum Seniority {
     JUNIOR("junior", "Junior", "0-2 years of experience. Focus on fundamentals, basic data structures and simple algorithms.",
             """
-            - Multiple choice: test fundamentals applied to a small, concrete situation: predicting the output of a short
-              snippet, choosing the right collection, basic exception handling, simple OOP and SQL.
-              Scenario: 2-4 sentences, optionally with a code snippet of up to 10 lines.
+            - Story questions: fundamentals applied to a small, concrete situation at work: choosing the right
+              collection, basic exception handling, simple OOP and SQL.
+              Story: 2-3 sentences per paragraph, optionally with a code snippet of up to 10 lines.
+            - Code questions: a snippet of 5-10 lines (a short main method or one small method) testing one basic
+              concept. Readable, no tricks beyond the planned theme.
+            - Concept questions: short and direct, on fundamentals: String and collection behaviour, exceptions,
+              basic OOP, simple SQL.
             - Coding: a straightforward problem for about 20 minutes, framed as a small task from a real project.
             - Classic: a question about a basic design choice the candidate has to explain in their own words.
             """),
     MID("mid", "Mid-Level", "2-5 years of experience. Focus on problem solving, clean code and common design patterns.",
             """
-            - Multiple choice: apply knowledge to a realistic production situation: finding the cause of a described bug,
-              choosing between two designs, spotting a code smell, SQL query and index behaviour, basic thread safety.
-              Scenario: 3-5 sentences, often with a code snippet of up to 15 lines.
+            - Story questions: apply knowledge to a realistic production situation: finding the cause of a described
+              bug, choosing between two designs, spotting a code smell, SQL query and index behaviour, basic thread
+              safety. Story: 3-4 sentences per paragraph, often with a code snippet of up to 15 lines.
+            - Code questions: a snippet of 10-20 lines with a few interacting parts (a small class, or two or three
+              methods) that hides a common pitfall an inexperienced developer misses. The answer needs a careful
+              read, not just recognising a keyword.
+            - Concept questions: direct questions on common pitfalls and APIs: equals and hashCode, streams,
+              generics, design patterns, transactions, indexes.
             - Coding: a problem for about 30 minutes that needs a sensible data structure, framed as a real feature
               with business context.
             - Classic: a trade-off between two reasonable approaches in a described project.
@@ -28,12 +37,21 @@ public enum Seniority {
               JVM memory and garbage collection, performance under load, transaction isolation and locking,
               Spring and Hibernate pitfalls (N+1 queries, lazy loading, @Transactional proxies), caching, idempotency,
               retries and consistency in distributed systems, API and architecture decisions.
-              No textbook definition questions: every question must require reasoning about its scenario.
               All four answers must look plausible to a mid-level developer; wrong answers should be common misconceptions.
-              Scenario: 4-7 sentences describing a production system, its constraints and the observed symptoms,
-              usually with a code snippet of 10-25 lines.
-            - Coding: a demanding problem for about 45 minutes that needs an efficient algorithm or a thread-safe design,
-              framed as a real production feature, with explicit performance or concurrency requirements.
+              Difficulty check for every question: if a developer with 3 years of experience would answer it at
+              once without hesitation, it is too easy; make it harder.
+            - Story questions: every question must require reasoning about its story. Story: 3-5 sentences per
+              paragraph describing a production system, its constraints and the observed symptoms, usually with a
+              code snippet of 10-25 lines.
+            - Code questions: a snippet of 15-30 lines of realistic production-style code (a small class with
+              fields and several methods, threads or executors, or Spring and JPA annotations) where the obvious
+              answer is wrong. Answering must require tracing several steps, thread interleavings or framework
+              behaviour; the bug must not be visible from a single line. Wrong answers are what a mid-level
+              developer would expect.
+            - Concept questions: hard and direct, testing deep knowledge rather than trivia: the Java Memory Model
+              and happens-before, garbage collection, isolation levels, proxy behaviour.
+            - Coding: a demanding problem for about 45 minutes that needs an efficient algorithm and careful edge-case
+              handling, framed as a real production feature, with input size limits that rule out a naive solution.
             - Classic: a system design or architecture decision with competing constraints (scale, consistency,
               cost, team), where a strong answer discusses trade-offs and failure modes.
             """);

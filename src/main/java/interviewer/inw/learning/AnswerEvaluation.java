@@ -1,0 +1,121 @@
+package interviewer.inw.learning;
+
+import jakarta.persistence.*;
+
+import java.time.Instant;
+
+/** The candidate's coding or classic answer of one assessment, and its grade once grading has finished. */
+@Entity
+@Table(name = "answer_evaluations")
+public class AnswerEvaluation {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "result_id", nullable = false)
+    private AssessmentResult result;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private AnswerType type;
+
+    @Column(columnDefinition = "TEXT")
+    private String answer;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private GradingStatus status = GradingStatus.PENDING;
+
+    /** 0-100, set when DONE. */
+    private Integer score;
+
+    @Column(columnDefinition = "TEXT")
+    private String feedback;
+
+    /** Coding only: test cases passed and run; null when the code was not tested. */
+    private Integer testsPassed;
+
+    private Integer testsTotal;
+
+    /** Coding only: the AI's 0-10 rating of the code. */
+    private Integer qualityScore;
+
+    private Instant gradedAt;
+
+    protected AnswerEvaluation() {
+    }
+
+    public AnswerEvaluation(AnswerType type, String answer) {
+        this.type = type;
+        this.answer = answer;
+    }
+
+    void setResult(AssessmentResult result) {
+        this.result = result;
+    }
+
+    public void complete(int score, String feedback) {
+        this.status = GradingStatus.DONE;
+        this.score = score;
+        this.feedback = feedback;
+        this.gradedAt = Instant.now();
+    }
+
+    public void completeCoding(int score, String feedback, Integer testsPassed, Integer testsTotal, Integer qualityScore) {
+        complete(score, feedback);
+        this.testsPassed = testsPassed;
+        this.testsTotal = testsTotal;
+        this.qualityScore = qualityScore;
+    }
+
+    public void fail() {
+        this.status = GradingStatus.FAILED;
+        this.gradedAt = Instant.now();
+    }
+
+    public Long getId() {
+        return id;
+    }
+
+    public AssessmentResult getResult() {
+        return result;
+    }
+
+    public AnswerType getType() {
+        return type;
+    }
+
+    public String getAnswer() {
+        return answer;
+    }
+
+    public GradingStatus getStatus() {
+        return status;
+    }
+
+    public Integer getScore() {
+        return score;
+    }
+
+    public String getFeedback() {
+        return feedback;
+    }
+
+    public Integer getTestsPassed() {
+        return testsPassed;
+    }
+
+    public Integer getTestsTotal() {
+        return testsTotal;
+    }
+
+    public Integer getQualityScore() {
+        return qualityScore;
+    }
+
+    public Instant getGradedAt() {
+        return gradedAt;
+    }
+}

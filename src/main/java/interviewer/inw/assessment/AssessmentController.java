@@ -1,7 +1,9 @@
 package interviewer.inw.assessment;
 
+import interviewer.inw.grading.GradingService;
 import interviewer.inw.learning.GradedQuestion;
 import interviewer.inw.learning.LearningService;
+import interviewer.inw.llm.LlmException;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -23,10 +25,13 @@ public class AssessmentController {
 
     private final AssessmentGenerator generator;
     private final LearningService learningService;
+    private final GradingService gradingService;
 
-    public AssessmentController(AssessmentGenerator generator, LearningService learningService) {
+    public AssessmentController(AssessmentGenerator generator, LearningService learningService,
+                                GradingService gradingService) {
         this.generator = generator;
         this.learningService = learningService;
+        this.gradingService = gradingService;
     }
 
     @PostMapping
@@ -74,13 +79,16 @@ public class AssessmentController {
         }
 
         // Saved before clearing the session, so a failed save can be retried by submitting again.
-        learningService.record(principal.getName(), stored.level(), graded);
+        Long resultId = learningService.record(principal.getName(), stored.level(), graded,
+                request.codingAnswer(), request.classicAnswer());
         session.removeAttribute(SESSION_KEY);
-        return ResponseEntity.ok(new SubmissionResult(correct, questions.size(), results));
+        // Runs after the result is committed; the page polls GET /api/assessment/results/{id}/evaluation.
+        gradingService.gradeInBackground(resultId, assessment);
+        return ResponseEntity.ok(new SubmissionResult(resultId, correct, questions.size(), results));
     }
 
-    @ExceptionHandler(AssessmentGenerationException.class)
-    public ResponseEntity<?> handleGenerationError(AssessmentGenerationException e) {
+    @ExceptionHandler(LlmException.class)
+    public ResponseEntity<?> handleLlmError(LlmException e) {
         return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("message", e.getMessage()));
     }
 
@@ -94,7 +102,8 @@ public class AssessmentController {
     public record QuestionResult(Integer yourAnswer, int correctOptionIndex, boolean correct, String explanation) {
     }
 
-    public record SubmissionResult(int correctCount, int totalCount, List<QuestionResult> multipleChoiceResults) {
+    public record SubmissionResult(Long resultId, int correctCount, int totalCount,
+                                   List<QuestionResult> multipleChoiceResults) {
     }
 
     public record AssessmentView(
@@ -102,18 +111,34 @@ public class AssessmentController {
             String level,
             String levelLabel,
             List<MultipleChoiceView> multipleChoiceQuestions,
-            GeneratedAssessment.CodingQuestion codingQuestion,
-            String classicQuestion
+            CodingQuestionView codingQuestion,
+            ClassicQuestionView classicQuestion
     ) {
         static AssessmentView from(String id, Seniority seniority, GeneratedAssessment a) {
             List<MultipleChoiceView> mc = a.multipleChoiceQuestions().stream()
-                    .map(q -> new MultipleChoiceView(q.topic(), q.scenario(), q.question(), q.options()))
+                    .map(q -> new MultipleChoiceView(q.topic(), q.scenario(), q.code(), q.question(), q.options()))
                     .toList();
-            return new AssessmentView(id, seniority.value(), seniority.label(), mc, a.codingQuestion(),
-                    a.classicQuestion().question());
+            return new AssessmentView(id, seniority.value(), seniority.label(), mc,
+                    CodingQuestionView.from(a.codingQuestion()),
+                    new ClassicQuestionView(a.classicQuestion().scenario(), a.classicQuestion().question()));
         }
     }
 
-    public record MultipleChoiceView(String topic, String scenario, String question, List<String> options) {
+    /** The classic question without the expected key points. */
+    public record ClassicQuestionView(String scenario, String question) {
+    }
+
+    public record MultipleChoiceView(String topic, String scenario, String code, String question,
+                                     List<String> options) {
+    }
+
+    /** The coding question without the reference solution and the hidden tests. */
+    public record CodingQuestionView(String title, String scenario, String description, String exampleInput,
+                                     String exampleOutput, String constraints, String starterCode, boolean hasTests) {
+        static CodingQuestionView from(GeneratedAssessment.CodingQuestion q) {
+            return new CodingQuestionView(q.title(), q.scenario(), q.description(), q.exampleInput(),
+                    q.exampleOutput(), q.constraints(), q.starterCode(),
+                    q.testCases() != null && !q.testCases().isEmpty());
+        }
     }
 }
