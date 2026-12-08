@@ -4,18 +4,50 @@ import java.util.Arrays;
 import java.util.Optional;
 
 public enum Seniority {
-    JUNIOR("junior", "Junior", "0-2 years of experience. Focus on fundamentals, basic data structures and simple algorithms."),
-    MID("mid", "Mid-Level", "2-5 years of experience. Focus on problem solving, clean code and common design patterns."),
-    SENIOR("senior", "Senior", "5+ years of experience. Focus on complex algorithms, system design, concurrency and optimization.");
+    JUNIOR("junior", "Junior", "0-2 years of experience. Focus on fundamentals, basic data structures and simple algorithms.",
+            """
+            - Multiple choice: test fundamentals applied to a small, concrete situation: predicting the output of a short
+              snippet, choosing the right collection, basic exception handling, simple OOP and SQL.
+              Scenario: 2-4 sentences, optionally with a code snippet of up to 10 lines.
+            - Coding: a straightforward problem for about 20 minutes, framed as a small task from a real project.
+            - Classic: a question about a basic design choice the candidate has to explain in their own words.
+            """),
+    MID("mid", "Mid-Level", "2-5 years of experience. Focus on problem solving, clean code and common design patterns.",
+            """
+            - Multiple choice: apply knowledge to a realistic production situation: finding the cause of a described bug,
+              choosing between two designs, spotting a code smell, SQL query and index behaviour, basic thread safety.
+              Scenario: 3-5 sentences, often with a code snippet of up to 15 lines.
+            - Coding: a problem for about 30 minutes that needs a sensible data structure, framed as a real feature
+              with business context.
+            - Classic: a trade-off between two reasonable approaches in a described project.
+            """),
+    SENIOR("senior", "Senior", "5+ years of experience. Focus on complex algorithms, system design, concurrency and optimization.",
+            """
+            - Multiple choice: hard questions that challenge a developer with 5+ years of experience. Use topics such as
+              subtle concurrency bugs (visibility, race conditions, deadlocks, CompletableFuture and thread pool pitfalls),
+              JVM memory and garbage collection, performance under load, transaction isolation and locking,
+              Spring and Hibernate pitfalls (N+1 queries, lazy loading, @Transactional proxies), caching, idempotency,
+              retries and consistency in distributed systems, API and architecture decisions.
+              No textbook definition questions: every question must require reasoning about its scenario.
+              All four answers must look plausible to a mid-level developer; wrong answers should be common misconceptions.
+              Scenario: 4-7 sentences describing a production system, its constraints and the observed symptoms,
+              usually with a code snippet of 10-25 lines.
+            - Coding: a demanding problem for about 45 minutes that needs an efficient algorithm or a thread-safe design,
+              framed as a real production feature, with explicit performance or concurrency requirements.
+            - Classic: a system design or architecture decision with competing constraints (scale, consistency,
+              cost, team), where a strong answer discusses trade-offs and failure modes.
+            """);
 
     private final String value;
     private final String label;
     private final String description;
+    private final String guidance;
 
-    Seniority(String value, String label, String description) {
+    Seniority(String value, String label, String description, String guidance) {
         this.value = value;
         this.label = label;
         this.description = description;
+        this.guidance = guidance;
     }
 
     public static Optional<Seniority> fromValue(String value) {
@@ -32,5 +64,10 @@ public enum Seniority {
 
     public String description() {
         return description;
+    }
+
+    /** Level-specific difficulty instructions for the LLM prompt. */
+    public String guidance() {
+        return guidance;
     }
 }

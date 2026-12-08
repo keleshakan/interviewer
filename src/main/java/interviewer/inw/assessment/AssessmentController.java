@@ -1,13 +1,18 @@
 package interviewer.inw.assessment;
 
+import interviewer.inw.learning.GradedQuestion;
+import interviewer.inw.learning.LearningService;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.Serializable;
+import java.security.Principal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/assessment")
@@ -17,9 +22,11 @@ public class AssessmentController {
     private static final String SESSION_KEY = "currentAssessment";
 
     private final AssessmentGenerator generator;
+    private final LearningService learningService;
 
-    public AssessmentController(AssessmentGenerator generator) {
+    public AssessmentController(AssessmentGenerator generator, LearningService learningService) {
         this.generator = generator;
+        this.learningService = learningService;
     }
 
     @PostMapping
@@ -30,20 +37,29 @@ public class AssessmentController {
         }
 
         GeneratedAssessment assessment = generator.generate(seniority);
-        session.setAttribute(SESSION_KEY, assessment);
-        return ResponseEntity.ok(AssessmentView.from(seniority, assessment));
+        String id = UUID.randomUUID().toString();
+        session.setAttribute(SESSION_KEY, new StoredAssessment(id, seniority, assessment));
+        return ResponseEntity.ok(AssessmentView.from(id, seniority, assessment));
     }
 
     @PostMapping("/submit")
-    public ResponseEntity<?> submit(@RequestBody SubmissionRequest request, HttpSession session) {
-        GeneratedAssessment assessment = (GeneratedAssessment) session.getAttribute(SESSION_KEY);
-        if (assessment == null) {
+    public ResponseEntity<?> submit(@RequestBody SubmissionRequest request, HttpSession session, Principal principal) {
+        StoredAssessment stored = (StoredAssessment) session.getAttribute(SESSION_KEY);
+        if (stored == null) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(Map.of("message", "No active assessment. Please start a new one."));
         }
+        // A newer generation (refresh, another tab, Try Again) replaces the stored one; never grade against it.
+        if (!stored.id().equals(request.assessmentId())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("message", "This assessment was replaced by a newer one (for example after a refresh "
+                            + "or in another tab). Please start a new assessment."));
+        }
+        GeneratedAssessment assessment = stored.assessment();
 
         List<GeneratedAssessment.MultipleChoiceQuestion> questions = assessment.multipleChoiceQuestions();
         List<QuestionResult> results = new ArrayList<>();
+        List<GradedQuestion> graded = new ArrayList<>();
         int correct = 0;
         for (int i = 0; i < questions.size(); i++) {
             Integer answer = request.multipleChoiceAnswers() != null && i < request.multipleChoiceAnswers().size()
@@ -54,8 +70,11 @@ public class AssessmentController {
                 correct++;
             }
             results.add(new QuestionResult(answer, q.correctOptionIndex(), isCorrect, q.explanation()));
+            graded.add(new GradedQuestion(q, answer, isCorrect));
         }
 
+        // Saved before clearing the session, so a failed save can be retried by submitting again.
+        learningService.record(principal.getName(), stored.level(), graded);
         session.removeAttribute(SESSION_KEY);
         return ResponseEntity.ok(new SubmissionResult(correct, questions.size(), results));
     }
@@ -65,7 +84,11 @@ public class AssessmentController {
         return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("message", e.getMessage()));
     }
 
-    public record SubmissionRequest(List<Integer> multipleChoiceAnswers, String codingAnswer, String classicAnswer) {
+    record StoredAssessment(String id, Seniority level, GeneratedAssessment assessment) implements Serializable {
+    }
+
+    public record SubmissionRequest(String assessmentId, List<Integer> multipleChoiceAnswers, String codingAnswer,
+                                    String classicAnswer) {
     }
 
     public record QuestionResult(Integer yourAnswer, int correctOptionIndex, boolean correct, String explanation) {
@@ -75,21 +98,22 @@ public class AssessmentController {
     }
 
     public record AssessmentView(
+            String id,
             String level,
             String levelLabel,
             List<MultipleChoiceView> multipleChoiceQuestions,
             GeneratedAssessment.CodingQuestion codingQuestion,
             String classicQuestion
     ) {
-        static AssessmentView from(Seniority seniority, GeneratedAssessment a) {
+        static AssessmentView from(String id, Seniority seniority, GeneratedAssessment a) {
             List<MultipleChoiceView> mc = a.multipleChoiceQuestions().stream()
-                    .map(q -> new MultipleChoiceView(q.topic(), q.question(), q.options()))
+                    .map(q -> new MultipleChoiceView(q.topic(), q.scenario(), q.question(), q.options()))
                     .toList();
-            return new AssessmentView(seniority.value(), seniority.label(), mc, a.codingQuestion(),
+            return new AssessmentView(id, seniority.value(), seniority.label(), mc, a.codingQuestion(),
                     a.classicQuestion().question());
         }
     }
 
-    public record MultipleChoiceView(String topic, String question, List<String> options) {
+    public record MultipleChoiceView(String topic, String scenario, String question, List<String> options) {
     }
 }

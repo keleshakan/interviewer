@@ -3,7 +3,10 @@ package interviewer.inw.assessment;
 import java.io.Serializable;
 import java.util.List;
 
-/** The JSON shape the LLM must return; must stay in sync with {@link AssessmentSchema}. */
+/**
+ * An assessment as stored and graded by the server. Built by {@link AssessmentGenerator} from the LLM output,
+ * which has a slightly different shape (see {@link AssessmentSchema}).
+ */
 public record GeneratedAssessment(
         List<MultipleChoiceQuestion> multipleChoiceQuestions,
         CodingQuestion codingQuestion,
@@ -12,6 +15,7 @@ public record GeneratedAssessment(
 
     public record MultipleChoiceQuestion(
             String topic,
+            String scenario,
             String question,
             List<String> options,
             int correctOptionIndex,

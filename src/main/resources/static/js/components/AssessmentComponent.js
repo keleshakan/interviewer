@@ -60,6 +60,7 @@ const AssessmentComponent = {
                                 <span class="question-count">Question {{ mcIndex + 1 }} of {{ questions.length }}</span>
                                 <span class="topic-chip">{{ currentQuestion.topic }}</span>
                             </div>
+                            <p v-if="currentQuestion.scenario" class="scenario">{{ currentQuestion.scenario }}</p>
                             <p class="question-text">{{ currentQuestion.question }}</p>
 
                             <div role="radiogroup">
@@ -159,6 +160,7 @@ const AssessmentComponent = {
                             </div>
 
                             <p>Your coding and classic answers were submitted. They are not graded yet.</p>
+                            <p>Your results were saved. <router-link to="/learn" class="link">See feedback by topic in Learn from Mistakes →</router-link></p>
 
                             <div class="page-footer">
                                 <button type="button" class="btn btn-secondary" @click="openQuestion(0)">Review Answers</button>
@@ -293,6 +295,7 @@ const AssessmentComponent = {
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'include',
                     body: JSON.stringify({
+                        assessmentId: this.assessment.id,
                         multipleChoiceAnswers: this.mcAnswers,
                         codingAnswer: this.codingAnswer,
                         classicAnswer: this.classicAnswer

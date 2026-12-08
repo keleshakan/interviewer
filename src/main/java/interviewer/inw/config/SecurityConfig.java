@@ -46,7 +46,7 @@ public class SecurityConfig {
                 )
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/", "/index.html", "/css/**", "/js/**", "/api/auth/**",
-                                "/login", "/register", "/dashboard", "/settings", "/interview/**").permitAll()
+                                "/login", "/register", "/dashboard", "/settings", "/learn", "/interview/**").permitAll()
                         .anyRequest().authenticated()
                 )
                 .exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))

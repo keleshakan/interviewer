@@ -11,14 +11,24 @@ import java.util.Map;
  */
 final class AssessmentSchema {
 
+    /**
+     * Fixed topic names, so results can be grouped by topic on the "Learn from Mistakes" page
+     * (free text gives "Concurrency", "Java Concurrency", "Multithreading", ...). Declared before SCHEMA, which uses it.
+     */
+    static final List<String> TOPICS = List.of(
+            "Java Language", "Collections", "Data Structures & Algorithms", "OOP & Design Patterns", "Exceptions",
+            "Concurrency", "JVM & Performance", "Testing", "Databases & SQL", "Spring & Hibernate", "System Design");
+
     static final Map<String, Object> SCHEMA = object(props(
             "multipleChoiceQuestions", array(object(props(
-                    "topic", string("Short topic label, e.g. Collections or Concurrency"),
-                    "question", string("The question text"),
-                    "options", array(string("An answer option without a letter prefix"), 4),
-                    "correctOptionIndex", Map.of("type", "integer", "enum", List.of(0, 1, 2, 3),
-                            "description", "Zero-based index of the correct option"),
-                    "explanation", string("Why the correct option is right")
+                    "topic", props("type", "string", "enum", TOPICS, "description", "The topic this question tests"),
+                    // Required, so the grammar forces the model to write a story before every question.
+                    "scenario", string("A realistic workplace story that sets up the question, code snippets on their own lines"),
+                    "question", string("The question about the scenario"),
+                    // The server shuffles these into 4 options, so the model never has to pick an index.
+                    "correctAnswer", string("The single correct answer, without a letter prefix"),
+                    "wrongAnswers", array(string("A plausible but definitely incorrect answer, without a letter prefix"), 3),
+                    "explanation", string("Why correctAnswer is right for this question; never mention letters or positions")
             )), 10),
             "codingQuestion", object(props(
                     "title", string("Problem title"),
