@@ -1,6 +1,8 @@
 spring:
   application:
     name: hk
+  profiles:
+    active: h2 # TEMPORARY: use embedded H2 (application-h2.yaml). Remove to use PostgreSQL again.
   datasource:
     url: jdbc:postgresql://localhost:5432/postgres
     username: postgres

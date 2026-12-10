@@ -1,0 +1,14 @@
+# TEMPORARY: embedded H2 database for testing on a machine without PostgreSQL.
+# Activated by spring.profiles.active=h2 in application.yaml; the PostgreSQL
+# settings there are left untouched. To go back to PostgreSQL, remove that line.
+spring:
+  datasource:
+    # File-based so data survives restarts; stored under ./data (git-ignored).
+    url: jdbc:h2:file:./data/interviewer;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+  jpa:
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.H2Dialect

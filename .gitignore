@@ -38,3 +38,6 @@ out/
 
 ### Local secrets ###
 secrets.yaml
+
+### Embedded H2 database (temporary) ###
+data/
