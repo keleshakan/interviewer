@@ -1,0 +1,373 @@
+# Interviewer: Architecture
+
+Status: first version, 2026-12-11. Based on the working tree at that date (including uncommitted changes on
+`master`). Owned by manager-subagent; update it with every structural change and append to the Decisions log.
+
+## 1. Purpose and overview
+
+Interviewer is an AI-powered assessment platform for Java developers. A signed-in user picks a seniority level
+(junior, mid, senior) and gets a freshly generated assessment: 10 multiple-choice questions, one coding question and
+one open-ended "classic" question. The three parts are timed separately and taken in order. Multiple-choice answers
+are scored immediately on submit; the coding answer (compiled and run against hidden tests, then reviewed by the
+model) and the classic answer (checked against expected key points) are graded in the background while the page
+polls. Results are stored per user and summarised by topic on the "Learn from Mistakes" page. All AI work runs on a
+local model through LM Studio, so no data leaves the machine.
+
+## 2. Tech stack and runtime pieces
+
+| Piece | Technology | Notes |
+|---|---|---|
+| Backend | Java 21, Spring Boot 4.2 (web, security, data JPA, validation), Gradle (`build.gradle`) | One process, default port 8080. Must run on a **JDK** (not a JRE): `CodeRunner` compiles Java. |
+| Database (production) | PostgreSQL, `jdbc:postgresql://localhost:5432/postgres` | Configured in `application.yaml`. |
+| Database (temporary) | Embedded H2, file `./data/interviewer`, PostgreSQL mode | `h2` profile, `application-h2.yaml`; active by default right now. `data/` is git-ignored. |
+| LLM | LM Studio, model `qwen2.5-coder-7b-instruct`, OpenAI-compatible API at `llm.base-url` (`http://localhost:1235/v1`) | Called only through `LlmClient`. |
+| Frontend | Vue 3 + Vue Router 4 from unpkg CDN, no build step | Static files in `src/main/resources/static/`, served by Spring Boot. |
+
+```
+Browser (Vue SPA) --HTTP JSON + JSESSIONID cookie--> Spring Boot app --JPA--> PostgreSQL / H2
+                                                         |
+                                                         +--HTTP /chat/completions--> LM Studio (local model)
+                                                         +--child JVMs--> candidate / reference Java code
+```
+
+## 3. Backend packages
+
+All under `src/main/java/interviewer/inw/`, organised by feature. `InterviewerApplication` is the entry point and
+defines the `Clock` bean (`Clock.systemUTC()`).
+
+| Package | Owns | Main classes |
+|---|---|---|
+| `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (create, advance, submit, time limits; holds `StoredAssessment` in the session), `AssessmentGenerator` (prompt, validation, option shuffling, builds hidden tests), `AssessmentSchema` (JSON schema for the model, question counts, fixed `TOPICS`), `QuestionPlan` (random topics, kinds, story settings), `CodeThemes` (per-level code-snippet themes), `GeneratedAssessment` (server-side model incl. secrets), `Seniority` (levels, production time limits, prompt guidance), `Section` (mc / coding / classic), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
+| `grading` | Grading coding and classic answers, running code, polling endpoint | `GradingService` (single-thread background executor), `CodeRunner` (compile + run in child JVMs), `GradingScores` (score formulas), `CopiedText` (detects answers copied from the question), `EvaluationView` (what the browser sees), `GradingController`, `GradingCleanup` (marks interrupted grading FAILED at startup) |
+| `learning` | Persisted results and the "Learn from Mistakes" overview | Entities `AssessmentResult`, `QuestionAttempt`, `AnswerEvaluation`; repositories `AssessmentResultRepository`, `QuestionAttemptRepository`, `AnswerEvaluationRepository`; `LearningService`, `LearningController`, `LearningOverview`; `SectionSeconds`, `GradedQuestion`, enums `AnswerType`, `GradingStatus` |
+| `llm` | The only way to call the model | `LlmClient` (`Prompt` record, one request at a time, JSON-schema output), `JsonSchemas` (schema builder helpers), `LlmException` (message is safe to show users) |
+| `user` | Users and registration | `User` entity, `UserRepository`, `UserService` (also the `UserDetailsService`) |
+| `config` | Security | `SecurityConfig` (BCrypt, `AuthenticationManager`, filter chain, CORS) |
+| `controller` | Auth API and SPA forwarding | `AuthController`, `SpaController` |
+
+Dependency direction: `assessment` uses `grading` (`CodeRunner`, `GradingService`), `learning` and `llm`;
+`grading` uses `learning` (entities, repositories) and `llm`; `learning` uses `assessment` types
+(`GeneratedAssessment`, `Seniority`) and `user`. `assessment` and `learning` therefore depend on each other (see
+section 12).
+
+## 4. Main flows
+
+### 4.1 Sign-in
+
+1. `POST /api/auth/register` with `{username, password, confirmPassword}`. `UserService.register` checks the name is
+   free and stores a BCrypt hash. Role is always `USER`.
+2. `POST /api/auth/login` with `{username, password}`. `AuthController` calls the `AuthenticationManager`
+   (backed by `UserService`), then saves the `SecurityContext` into the HTTP session explicitly with
+   `HttpSessionSecurityContextRepository`. The browser keeps the `JSESSIONID` cookie.
+3. `LoginComponent` stores `authenticated=true` and `username` in `localStorage`. The router guard in `index.html`
+   uses only this flag; the server is the real check.
+4. Any API call that returns 401 (`HttpStatusEntryPoint`) makes the page clear `localStorage` and go to `/login`.
+5. `POST /api/auth/logout` invalidates the session.
+
+### 4.2 Generating an assessment
+
+1. `SeniorityComponent` shows the levels and their time limits (`GET /api/assessment/time-limits`) and routes to
+   `/interview/assessment?level=...`.
+2. `AssessmentComponent` calls `POST /api/assessment?level=...`. The request blocks until generation finishes
+   (minutes on a local model).
+3. `AssessmentGenerator.generate`:
+   - `QuestionPlan.random` picks a distinct topic per question (from `AssessmentSchema.TOPICS`), question kinds,
+     code themes (`CodeThemes.forLevel`), and story setting/role/opening.
+   - One `LlmClient.chat` call with `AssessmentSchema.SCHEMA`, max 6000 tokens, temperature 0.3. The model returns
+     5 story, 3 code and 2 concept questions, a coding question and a classic question.
+   - Validation (counts, code present, 3 distinct wrong answers). Failure throws `AssessmentGenerationException`.
+   - Questions are interleaved (`mixQuestions`) and options shuffled; the correct index is recorded server-side.
+   - Hidden tests: the model supplies only test *inputs*; `CodeRunner` runs the model's reference solution on them
+     and its output becomes the expected output. Fewer than 3 usable tests, or fewer than 2 distinct outputs, means
+     no tests: the coding answer is then judged by the AI review alone. The example output is corrected from the
+     reference run if it disagrees.
+4. The controller stores a `StoredAssessment` (id, level, limits, full `GeneratedAssessment`, current section,
+   section start) in the HTTP session under `currentAssessment` and returns an `AssessmentView` without correct
+   answers, explanations, reference solution, tests or key points. The clock starts only now, after generation.
+5. LLM failures surface as 502 with `{"message": ...}` (`@ExceptionHandler(LlmException.class)`).
+
+### 4.3 Timed sections: create, advance, submit
+
+Sections run in a fixed order: `mc` -> `coding` -> `classic`. Only the current section is open; a finished one
+cannot be reopened.
+
+| Step | Request | Server behaviour |
+|---|---|---|
+| Create | `POST /api/assessment?level=` | Section `mc` starts at `clock.instant()`. Response includes `timing`. |
+| Advance | `POST /api/assessment/advance` `{assessmentId, section, multipleChoiceAnswers, codingAnswer}` | `section` must equal the current one (else 409). Stores that section's answers as final, records seconds used, starts the next section's clock. `classic` cannot be advanced (409). |
+| Submit | `POST /api/assessment/submit` `{assessmentId, classicAnswer}` | Only in section `classic` (else 409). Scores multiple choice, saves the result, removes the session entry, starts background grading. |
+| Check in | `GET /api/assessment/timing?assessmentId=` | Every 5 minutes during a section. Returns the current `timing` and changes nothing. Keeps the session alive and corrects the countdown. 409 if the assessment is gone or replaced. |
+
+Rules, all enforced on the server in `AssessmentController`:
+
+- **Deadline** = section start + that section's limit (`StoredAssessment.deadline()`).
+- **Grace period**: `GRACE = 60 s`. Answers arriving up to deadline + 60 s count. The browser submits by itself at
+  the deadline; the grace covers network delay and throttled timers in background tabs.
+- **Late answers**: after deadline + grace, the section still ends, but its answers are discarded (multiple choice
+  becomes all unanswered, coding and classic become empty) and the response has `late: true`.
+- **Time used** per section is capped at the limit (grace does not count) and stored as `SectionSeconds`.
+- **Replaced assessments**: a new `POST /api/assessment` (refresh, other tab) replaces the session entry; requests
+  with an old `assessmentId` get 409.
+- **Timing in responses**: `TimingView {section, deadline (epoch ms), serverNow (epoch ms), limits}`. The browser
+  computes `clockOffset = serverNow - Date.now()` so a wrong local clock does not change the countdown, ticks every
+  second, catches up on `visibilitychange`, and calls advance/submit automatically when time is up.
+- **`assessment.time-scale`**: `TimeLimits` multiplies the production limits in `Seniority` by this factor and
+  rounds to whole minutes (minimum 1). The LLM prompt still sizes the coding problem for the production time.
+
+| Level | Production limits mc / coding / classic (total) | At scale 0.25 (current) |
+|---|---|---|
+| junior | 15 / 20 / 10 min (45) | 4 / 5 / 3 min (12) |
+| mid | 20 / 30 / 15 min (65) | 5 / 8 / 4 min (17) |
+| senior | 25 / 45 / 20 min (90) | 6 / 11 / 5 min (22) |
+
+### 4.4 Background grading and polling
+
+1. On submit, `LearningService.record` saves an `AssessmentResult` with one `QuestionAttempt` per multiple-choice
+   question and two `AnswerEvaluation`s (`CODING`, `CLASSIC`) with status `PENDING`. Then the session entry is
+   removed and `GradingService.gradeInBackground(resultId, assessment)` is called. The questions (with key points and
+   tests) are passed in memory; they are not stored in the database.
+2. `GradingService` uses one daemon thread with a queue of 20. A full queue marks the evaluations `FAILED`.
+3. Coding: empty or unchanged starter code scores 0. Otherwise the hidden tests run in `CodeRunner` (one child JVM per
+   input, 4 s timeout, `-Xmx128m`, 64 KB output cap, almost empty environment, at most 2 concurrent runs). The model
+   then reviews the code (quality 0-10). Score = 80 x passed/total + 2 x quality; without tests, quality x 10; if
+   the review fails but tests ran, tests only. Feedback says how tests failed, never which inputs.
+4. Classic: empty scores 0; an answer mostly copied from the question or story (`CopiedText`) scores 0 without
+   calling the model. Otherwise the model marks each expected key point yes / partly / no; score = (yes + 0.5 x
+   partly) / points x 100.
+5. Scores are computed by `GradingScores`, never by the model. Each evaluation ends `DONE` or `FAILED`.
+6. The page polls `GET /api/assessment/results/{id}/evaluation` every 5 s for up to 15 min, until both parts are
+   `DONE` or `FAILED`. The endpoint returns 404 for unknown ids and for other users' results.
+7. On startup `GradingCleanup` marks every remaining `PENDING` evaluation `FAILED` (grading lives in memory and a
+   restart interrupts it).
+
+### 4.5 Learn from Mistakes
+
+`GET /api/learning` returns a `LearningOverview` built by `LearningService.overview` from all of the user's
+`QuestionAttempt`s (one JPQL query): totals, and per topic the attempts, correct count, percentage and a status
+(`STRONG` >= 80 %, `PRACTICE` >= 50 %, else `FOCUS`) with a canned feedback line, weakest topic first, plus a
+summary sentence. It deliberately contains no question texts or correct answers. Only multiple-choice questions
+count; coding and classic grades are not part of it. Used by `LearningComponent` (`/learn`) and the feedback block
+of `DashboardComponent`.
+
+## 5. REST API
+
+All JSON. Auth = session cookie from `/api/auth/login`. "Signed in" endpoints return 401 without a session.
+CSRF is disabled for `/api/**`.
+
+| Method | Path | Purpose | Auth |
+|---|---|---|---|
+| POST | `/api/auth/register` | Create a user. Body `{username, password, confirmPassword}`. | Public |
+| POST | `/api/auth/login` | Sign in, store the security context in the session. | Public |
+| GET | `/api/auth/user` | Current user `{authenticated, username}`. Not used by the frontend today. | Public |
+| POST | `/api/auth/logout` | Invalidate the session. | Public |
+| GET | `/api/assessment/time-limits` | Effective limits per level in seconds, `{junior: {multipleChoice, coding, classic}, ...}`. | Signed in |
+| POST | `/api/assessment?level={junior\|mid\|senior}` | Generate an assessment, start the `mc` section. 400 unknown level, 502 LLM failure. | Signed in |
+| POST | `/api/assessment/advance` | End `mc` or `coding`, start the next section. Returns `{timing, late}`. 409 on state conflicts. | Signed in |
+| GET | `/api/assessment/timing?assessmentId=` | The current section's `timing`, read-only. Called every 5 minutes during a section to keep the session alive. 409 if no such active assessment. | Signed in |
+| POST | `/api/assessment/submit` | Submit the classic answer and finish. Returns `{resultId, correctCount, totalCount, multipleChoiceResults, timeUsed, limits, late}`. 409 on state conflicts. | Signed in |
+| GET | `/api/assessment/results/{id}/evaluation` | Grading status of the coding and classic parts (`EvaluationView`). 404 if missing or not the user's. | Signed in, owner only |
+| GET | `/api/learning` | Topic overview for Learn from Mistakes. | Signed in |
+
+Page URLs (`/login`, `/register`, `/dashboard`, `/settings`, `/learn`, `/interview/**`) are forwarded to
+`index.html` by `SpaController` and are public, as are `/`, `/index.html`, `/css/**`, `/js/**`.
+
+## 6. Data model
+
+Schema is created and altered by Hibernate with `spring.jpa.hibernate.ddl-auto: update`; there are no migration
+scripts. New columns must be nullable or have defaults so existing rows keep working. Queries are JPQL so they run
+on both H2 and PostgreSQL.
+
+| Entity (table) | Key fields | Relations |
+|---|---|---|
+| `User` (`users`) | `username` (unique, 50), `password` (BCrypt hash), `role` (default `USER`) | One user has many `AssessmentResult`s (no back-reference collection). |
+| `AssessmentResult` (`assessment_results`) | `seniority`, `correctCount`, `totalCount`, `completedAt`, `multipleChoiceSeconds`, `codingSeconds`, `classicSeconds` (nullable: older rows have none) | Many-to-one `user`; one-to-many `attempts` (ordered by `questionNumber`) and `evaluations`, both cascade-all with orphan removal. |
+| `QuestionAttempt` (`question_attempts`, index on `topic`) | `questionNumber`, `topic`, `scenario`, `code`, `question`, `yourAnswer`, `correctAnswer` (as text, since options are shuffled), `correct`, `explanation` | Many-to-one `result`. |
+| `AnswerEvaluation` (`answer_evaluations`) | `type` (`CODING`/`CLASSIC`), `answer`, `status` (`PENDING`/`DONE`/`FAILED`), `score` 0-100, `feedback`, `testsPassed`, `testsTotal`, `qualityScore`, `gradedAt` | Many-to-one `result`; exactly two per result. |
+
+```
+users 1---* assessment_results 1---* question_attempts
+                               1---2 answer_evaluations
+```
+
+Not persisted: the in-progress assessment (HTTP session only), and the hidden tests, reference solution and key
+points of a submitted assessment (held in memory until grading ends).
+
+## 7. Frontend structure
+
+- **No build step.** `index.html` loads Vue 3 and Vue Router 4 from unpkg, then each component with a plain
+  `<script>` tag, then defines the router and mounts the app. All styles are in `css/style.css` (CSS variables).
+- **Global components.** Each file in `js/components/` declares a global `const` (for example
+  `const AssessmentComponent = {...}`) with a template string. Shared constants and helpers are also globals, defined
+  in the component file that owns them:
+  - `SeniorityComponent.js`: `SENIORITY_LEVELS`, `loadTimeLimits()`, `limitMinutes()` (used by `AssessmentComponent`).
+  - `LearningComponent.js`: `TOPIC_STATUS_LABELS` (used by `DashboardComponent`).
+  - `AssessmentComponent.js`: polling and timer constants, `formatSeconds()`.
+- **Script load order matters** (current order): `AppNavbar`, `LoginComponent`, `RegisterComponent`,
+  `LearningComponent`, `DashboardComponent`, `SeniorityComponent`, `AssessmentComponent`, `SettingsComponent`.
+  `AppNavbar` must precede every page that uses it; a file defining a global must precede its users when the global
+  is read at load time.
+- **Routing.** `createWebHistory`. Routes: `/` -> `/dashboard`, `/login`, `/register`, `/dashboard`,
+  `/interview/seniority`, `/interview/assessment` (query `level`), `/settings`, `/learn`. `meta.requiresAuth`
+  plus the `localStorage` guard.
+- **A new page touches three places** (besides its component file and its `<script>` tag in `index.html`):
+  1. the route in `index.html`;
+  2. the path list in `SpaController` (so a refresh serves `index.html`);
+  3. the `permitAll` list in `SecurityConfig` (so the page URL itself is not answered with 401).
+
+## 8. Cross-cutting rules
+
+- **Security boundary.** Never sent to the browser before submit: correct option indexes and explanations. Never
+  sent at all: reference solutions, hidden test inputs and outputs, classic key points, compiler details that may
+  quote hidden inputs (only the model sees those). `AssessmentView`, `CodingQuestionView`, `ClassicQuestionView`,
+  `EvaluationView` and `LearningOverview` are the filtered shapes. Candidate code runs with an empty environment so
+  it cannot read secrets such as `LLM_API_KEY`.
+- **Server is the source of truth** for anything that affects scoring: which section is open, time limits,
+  deadlines, lateness, time used, scores. The browser only displays and auto-triggers.
+- **LLM constraints.** Only `LlmClient` calls the model. One request at a time (fair semaphore; LM Studio shares one
+  context across parallel requests). 10-minute read timeout. Every call uses a strict JSON schema
+  (`response_format: json_schema`) and the result is validated again in Java. One automatic retry when LM Studio
+  reports "context size exceeded". Prompts treat candidate answers as data (system prompt says to ignore
+  instructions inside them) and truncate long answers.
+- **Time** comes from the injected `java.time.Clock` in `AssessmentController`, so tests can move it (see
+  `AssessmentControllerTest`). Exceptions exist (section 12).
+- **Error format.** `{"message": "..."}` with a fitting status: 400 bad input, 401 not signed in, 404 not found or
+  not yours, 409 state conflict, 502 LLM failure. The auth endpoints use `{"success": false, "message": ...}`.
+
+## 9. Configuration
+
+| Setting | File | Value now | Notes |
+|---|---|---|---|
+| `spring.profiles.active` | `application.yaml` | `h2` | **Temporary.** Remove to use PostgreSQL. |
+| `spring.datasource.*` | `application.yaml` | PostgreSQL on `localhost:5432` | Credentials are in the file (see Known issues). |
+| `spring.datasource.*`, `spring.jpa.properties.hibernate.dialect` | `application-h2.yaml` | H2 file DB `./data/interviewer`, `MODE=PostgreSQL`, H2 dialect | **Temporary**, with `runtimeOnly 'com.h2database:h2'` in `build.gradle`. |
+| `spring.jpa.hibernate.ddl-auto` | `application.yaml` | `update` | Schema managed by Hibernate. |
+| `assessment.time-scale` | `application.yaml` | `0.25` | **Temporary test-phase value**; production is `1.0` (also the code default). Must be > 0. |
+| `llm.base-url` | `application.yaml` | `http://localhost:1235/v1` | LM Studio server. |
+| `llm.model` | `application.yaml` | `qwen2.5-coder-7b-instruct` | Context length in LM Studio must be 8192 or more. |
+| `llm.api-key` | `application.yaml` | from env `LLM_API_KEY`, with a default | Sent as a Bearer token. |
+
+Constants in code worth knowing: `AssessmentController.GRACE` (60 s), `AssessmentGenerator.MAX_ANSWER_TOKENS`
+(6000) and `MIN_TESTS` (3), `CodeRunner.DEFAULT_TIMEOUT` (4 s), grading queue size 20, frontend poll interval 5 s and
+poll timeout 15 min.
+
+## 10. Known issues and limits
+
+- `HkApplicationTests` is in package `com.interviewer.hk`, outside `interviewer.inw`, so `@SpringBootTest` finds no
+  configuration and fails. The README runs only the `interviewer.inw.*` tests.
+- `CodeRunner` runs candidate code without file-system or network isolation (time, memory, output and environment
+  limits only). Needs a container before external candidates use the app.
+- Temporary test-phase settings: the `h2` profile and `assessment.time-scale: 0.25`.
+- In-progress assessments live in the in-memory HTTP session: a restart loses them, and the app cannot run as more
+  than one instance without sticky or shared sessions.
+- Background grading is in memory; a restart marks unfinished grading `FAILED`, and it cannot be retried because
+  the tests and key points were never stored.
+- No session timeout is configured, so the default of 30 idle minutes applies. During a section the page checks in
+  every 5 minutes (`GET /api/assessment/timing`), so the session stays alive however long the section is. If the tab
+  is closed or the computer sleeps for over 30 minutes, the session, the assessment in progress and the sign-in are
+  lost.
+- Generation is a synchronous request lasting minutes and shares the single LLM slot with grading; a busy grading
+  queue delays new assessments.
+- Database credentials are committed in `application.yaml`.
+- Vue and Vue Router load from unpkg by major version only (`vue@3`, `vue-router@4`), without pinning or integrity
+  hashes, and need internet access.
+- The README does not mention the H2 profile or the time limits yet.
+
+## 11. Decisions
+
+Format: date, decision, reason, alternatives rejected. Entries dated 2026-12-11 record decisions already visible in
+the code when this document was created; where the code does not say why, this is stated.
+
+**2026-12-11: Assessments in progress are held in the HTTP session.**
+- Decision: the generated assessment, including answers, reference solution, tests and key points, is stored as
+  `StoredAssessment` in the session; the browser gets filtered views and an `assessmentId`.
+- Reason: answers stay server-side so the browser never receives the correct options before submitting (comment in
+  `AssessmentController`).
+- Alternatives rejected: sending the full assessment to the browser (would leak answers). Persisting in-progress
+  assessments in the database: reason not recorded.
+
+**2026-12-11: Per-section time limits, with the server as the authority.**
+- Decision: three sections taken in order, each with its own limit from `Seniority`; the server tracks the current
+  section, deadline and lateness; answers of a finished section are final; 60 s grace after each deadline; late
+  answers are discarded and flagged `late`.
+- Reason: scoring must not depend on the browser; the grace covers network delay and throttled background-tab
+  timers (comment on `GRACE`); `serverNow` corrects for a wrong browser clock.
+- Alternatives rejected: a single timer for the whole assessment, and client-only timing: reason not recorded.
+
+**2026-12-11: The page checks in every 5 minutes during a section.**
+- Decision: while a section runs, `AssessmentComponent` calls `GET /api/assessment/timing` every 5 minutes (driven
+  by the countdown tick). The request keeps the HTTP session alive, and the answer re-syncs the countdown with the
+  server clock. A 409 shows an error and stops the countdown; a 401 goes to sign-in.
+- Reason: the session expires after 30 idle minutes, and nothing else is sent during a section, so a 45-minute senior
+  coding section at production limits could lose the session, the assessment and the sign-in before its deadline.
+- Alternatives rejected: a longer `server.servlet.session.timeout` alone (it would also keep abandoned sessions,
+  each holding a full assessment, in memory for longer, and would need raising again whenever limits grow);
+  a dedicated keep-alive endpoint with no answer (re-syncing the countdown comes free with the timing endpoint).
+
+**2026-12-11: `assessment.time-scale` set to 0.25 for the test phase.**
+- Decision: `TimeLimits` multiplies production limits by the scale (rounded to whole minutes, at least 1);
+  0.25 gives 12 / 17 / 22 minutes in total. The coding prompt still asks for a problem sized for production time.
+- Reason: keep test runs short while the questions stay realistic (Javadoc of `TimeLimits`).
+- Alternatives rejected: lowering the limits in `Seniority` itself, or sizing the prompt to the scaled time
+  (questions would become unrealistic): the first is not recorded, the second is implied by the Javadoc.
+- Temporary: set to 1.0 for production.
+
+**2026-12-11: A local LLM through LM Studio with structured JSON output.**
+- Decision: `qwen2.5-coder-7b-instruct` in LM Studio via its OpenAI-compatible API; every call sends a strict JSON
+  schema; one request at a time; results re-validated in Java; scores computed by formulas, not by the model.
+- Reason: no data leaves the machine (README). One request at a time because parallel requests share the model's
+  context and both can fail (comment in `LlmClient`). Schema plus validation because a small model otherwise returns
+  malformed or incomplete output (comments in `AssessmentGenerator`).
+- Alternatives rejected: a hosted model API: reason not recorded. Parallel LLM requests: rejected for the context
+  reason above.
+
+**2026-12-11: Background grading with polling.**
+- Decision: submit saves the result with `PENDING` evaluations and returns at once; a single-thread executor grades
+  coding and classic answers; the page polls `GET /api/assessment/results/{id}/evaluation`; `GradingCleanup` fails
+  interrupted grading on startup.
+- Reason: LLM grading takes minutes; the multiple-choice result can be shown immediately (comments in
+  `GradingService`, `AssessmentController`).
+- Alternatives rejected: synchronous grading inside submit; server push (WebSocket/SSE); a persistent job queue:
+  reason not recorded.
+
+**2026-12-11: Vue from a CDN without a build step.**
+- Decision: Vue 3 and Vue Router 4 global builds from unpkg; components are global constants loaded by `<script>`
+  tags in `index.html`; history-mode routing with `SpaController` forwarding.
+- Reason not recorded.
+- Alternatives rejected: a bundled frontend (Vite, npm): reason not recorded.
+
+**2026-12-11: Temporary embedded H2 profile.**
+- Decision: an `h2` profile with a file-based H2 database in PostgreSQL mode, active by default for now; the
+  PostgreSQL settings stay in `application.yaml`.
+- Reason: testing on a machine without PostgreSQL (comment in `application-h2.yaml`).
+- Alternatives rejected: an in-memory H2 database (data would not survive restarts; the file mode is chosen for that
+  reason); Docker PostgreSQL: reason not recorded.
+- Temporary: remove the profile line to go back to PostgreSQL.
+
+**2026-12-11: Hidden tests come from running the reference solution.**
+- Decision: the model writes test inputs and a reference solution; expected outputs are produced by running it.
+  Too few or uniform tests means AI-review-only grading.
+- Reason: more reliable than outputs the model works out in its head; identical outputs would let a placeholder
+  pass (comments in `AssessmentGenerator`).
+- Alternatives rejected: model-written expected outputs (reason above).
+
+**2026-12-11: The server plans question variety; topics are a fixed list.**
+- Decision: `QuestionPlan` picks topics, kinds, code themes and story settings at random; topics come from
+  `AssessmentSchema.TOPICS`.
+- Reason: a small model left to itself writes near-identical questions; fixed topic names make grouping on Learn
+  from Mistakes possible (comments in `QuestionPlan`, `AssessmentSchema`).
+- Alternatives rejected: free-text topics from the model (reason above).
+
+## 12. Open structural points (for the next decisions)
+
+- **Time not always from `Clock`**: `LearningService.record` (`completedAt`) and `AnswerEvaluation` (`gradedAt`)
+  use `Instant.now()`.
+- **Error handling is per controller**: only `AssessmentController` maps `LlmException`; there is no global
+  `@RestControllerAdvice`, so other failures (for example an unknown user in `LearningService`) return Spring's
+  default error body, not `{"message": ...}`. `advance` answers an unknown `section` value with 409, not 400.
+- **Package cycle** between `assessment` and `learning` (`LearningService` uses `GeneratedAssessment` and
+  `Seniority`).
+- **Duplicated level data**: `SENIORITY_LEVELS` in `SeniorityComponent.js` repeats labels and descriptions from
+  `Seniority`; only the time limits come from the server.
+- **Unused code**: `Section.next()` and `GET /api/auth/user` are not used.
+- **Manual login** in `AuthController` bypasses Spring Security's session-fixation protection (the session id is
+  not changed at login); CSRF is off for `/api/**` while auth is cookie-based. Worth a security review.

@@ -2,6 +2,20 @@ const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 // The coding and classic answers are graded in the background; poll for the result.
 const GRADING_POLL_INTERVAL_MS = 5000;
 const GRADING_POLL_TIMEOUT_MS = 15 * 60 * 1000;
+// The countdown turns amber, then red, when this little time is left in a section.
+const TIMER_WARNING_MS = 5 * 60 * 1000;
+const TIMER_URGENT_MS = 60 * 1000;
+// During a section the page checks in with the server this often. That keeps the session alive (it expires after
+// 30 idle minutes, and a section can be longer) and corrects the countdown.
+const CHECK_IN_INTERVAL_MS = 5 * 60 * 1000;
+const SECTION_NAMES = { mc: 'multiple-choice questions', coding: 'coding question', classic: 'classic question' };
+// Keys of the server's SectionSeconds record.
+const TIME_KEYS = { mc: 'multipleChoice', coding: 'coding', classic: 'classic' };
+
+function formatSeconds(seconds) {
+    const s = Math.max(0, Math.round(seconds));
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
 
 const AssessmentComponent = {
     components: { AppNavbar },
@@ -16,16 +30,25 @@ const AssessmentComponent = {
                             <h2>Assessment</h2>
                             <p class="subtitle-text">Level: <span class="level-badge">{{ level.label }}</span></p>
                         </div>
-                        <button v-if="assessment" type="button" class="btn btn-secondary btn-sm"
-                                @click="$router.push('/interview/seniority')">
-                            {{ result ? 'New Assessment' : 'Exit' }}
-                        </button>
+                        <div class="header-actions">
+                            <span v-if="timed" class="timer" :class="timerClass" role="timer"
+                                  :aria-label="'Time left for the ' + sectionName + ': ' + timerText">
+                                ⏱ {{ timerText }}
+                            </span>
+                            <button v-if="assessment" type="button" class="btn btn-secondary btn-sm"
+                                    @click="$router.push('/interview/seniority')">
+                                {{ result ? 'New Assessment' : 'Exit' }}
+                            </button>
+                        </div>
                     </div>
 
                     <div v-if="loading" class="info-section loading-box">
                         <div class="spinner"></div>
                         <h3>Generating your assessment…</h3>
                         <p>The AI is writing 10 multiple-choice, 1 coding and 1 classic question. On a local model this can take a few minutes.</p>
+                        <p v-if="levelMinutes">Once it's ready you'll have {{ levelMinutes.total }} minutes: {{ levelMinutes.mc }} for the multiple-choice
+                            questions, {{ levelMinutes.coding }} for coding and {{ levelMinutes.classic }} for the classic question.
+                            The clock starts when the questions appear.</p>
                     </div>
 
                     <div v-else-if="error" class="info-section">
@@ -50,6 +73,9 @@ const AssessmentComponent = {
                                 </span>
                             </button>
                         </nav>
+
+                        <div v-if="timeUpNote" class="alert alert-warning"><span class="alert-icon">⏱</span>{{ timeUpNote }}</div>
+                        <div v-if="checkInError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ checkInError }}</div>
 
                         <section v-if="section === 'mc'" class="info-section">
                             <div class="question-nav">
@@ -81,7 +107,19 @@ const AssessmentComponent = {
                                 <p>{{ currentResult.explanation }}</p>
                             </div>
 
-                            <div class="page-footer">
+                            <div v-if="confirmingAdvance" class="submit-confirm">
+                                <p class="confirm-title">Move on to the coding question?</p>
+                                <p>You can't come back to the multiple-choice questions. Their unused time doesn't carry over.</p>
+                                <div v-if="advanceError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ advanceError }}</div>
+                                <div class="page-footer">
+                                    <button type="button" class="btn btn-secondary" :disabled="advancing"
+                                            @click="confirmingAdvance = false">Cancel</button>
+                                    <button type="button" class="btn btn-primary btn-inline" :disabled="advancing"
+                                            @click="advanceSection">{{ advancing ? 'Saving…' : 'Yes, continue' }}</button>
+                                </div>
+                            </div>
+
+                            <div v-else class="page-footer">
                                 <button type="button" class="btn btn-secondary" :disabled="mcIndex === 0"
                                         @click="openQuestion(mcIndex - 1)">← Back</button>
                                 <span v-if="!result && !isAnswered(mcIndex)" class="footer-hint">Select an answer to continue</span>
@@ -117,11 +155,27 @@ const AssessmentComponent = {
                                 </div>
                             </div>
 
-                            <div class="page-footer">
-                                <button type="button" class="btn btn-secondary"
+                            <div v-if="confirmingAdvance" class="submit-confirm">
+                                <p class="confirm-title">Move on to the classic question?</p>
+                                <p>You can't come back to the coding question. Its unused time doesn't carry over.</p>
+                                <ul v-if="!codingEdited" class="confirm-warnings">
+                                    <li>You haven't changed the coding starter code.</li>
+                                </ul>
+                                <div v-if="advanceError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ advanceError }}</div>
+                                <div class="page-footer">
+                                    <button type="button" class="btn btn-secondary" :disabled="advancing"
+                                            @click="confirmingAdvance = false">Cancel</button>
+                                    <button type="button" class="btn btn-primary btn-inline" :disabled="advancing"
+                                            @click="advanceSection">{{ advancing ? 'Saving…' : 'Yes, continue' }}</button>
+                                </div>
+                            </div>
+
+                            <div v-else class="page-footer">
+                                <button v-if="result" type="button" class="btn btn-secondary"
                                         @click="openQuestion(questions.length - 1)">← Back to Questions</button>
+                                <span v-else></span>
                                 <button type="button" class="btn btn-primary btn-inline"
-                                        @click="openSection('classic')">Continue to Classic Question →</button>
+                                        @click="result ? openSection('classic') : confirmingAdvance = true">Continue to Classic Question →</button>
                             </div>
                         </section>
 
@@ -148,7 +202,8 @@ const AssessmentComponent = {
                             </div>
 
                             <div v-else class="page-footer">
-                                <button type="button" class="btn btn-secondary" @click="openSection('coding')">← Back to Coding</button>
+                                <button v-if="result" type="button" class="btn btn-secondary" @click="openSection('coding')">← Back to Coding</button>
+                                <span v-else></span>
                                 <button v-if="result" type="button" class="btn btn-primary btn-inline"
                                         @click="openSection('result')">View Result →</button>
                                 <button v-else type="button" class="btn btn-primary btn-inline"
@@ -159,6 +214,7 @@ const AssessmentComponent = {
                         <section v-if="section === 'result'" class="info-section result-section">
                             <p class="score">{{ result.correctCount }} / {{ result.totalCount }}</p>
                             <p>{{ scorePercent }}% of the multiple-choice questions answered correctly</p>
+                            <p v-if="timeUsedText('mc')" class="time-used">Time used: {{ timeUsedText('mc') }}</p>
 
                             <div class="result-grid">
                                 <button v-for="(r, i) in result.multipleChoiceResults" :key="i" type="button"
@@ -178,6 +234,7 @@ const AssessmentComponent = {
                                             {{ part.data.score }}<span class="evaluation-max">/100</span>
                                         </span>
                                     </div>
+                                    <p v-if="timeUsedText(part.key)" class="time-used">Time used: {{ timeUsedText(part.key) }}</p>
                                     <div v-if="part.state === 'pending'" class="evaluation-pending">
                                         <span class="spinner spinner-sm"></span>
                                         <p>Grading… this can take a few minutes.</p>
@@ -231,12 +288,48 @@ const AssessmentComponent = {
             evaluation: null,
             pollTimer: null,
             pollId: 0,
-            pollTimedOut: false
+            pollTimedOut: false,
+            // The current section's clock, from the server: { section, deadline, serverNow, limits }.
+            timing: null,
+            // Server time minus browser time, so a wrong browser clock doesn't change the time left.
+            clockOffset: 0,
+            now: Date.now(),
+            tickTimer: null,
+            confirmingAdvance: false,
+            advancing: false,
+            advanceError: '',
+            timeUpNote: '',
+            // When the page last heard the server's clock (see checkIn).
+            lastCheckInAt: 0,
+            checkInError: '',
+            // Every level's limits, for the text shown while generating (see loadTimeLimits).
+            timeLimits: null
         };
     },
     computed: {
         level() {
             return SENIORITY_LEVELS.find(l => l.value === this.$route.query.level) || null;
+        },
+        levelMinutes() {
+            return limitMinutes(this.timeLimits, this.level.value);
+        },
+        timed() {
+            return this.inProgress && !!this.timing;
+        },
+        remainingMs() {
+            return this.timing ? Math.max(0, this.timing.deadline - (this.now + this.clockOffset)) : 0;
+        },
+        timerText() {
+            return formatSeconds(Math.ceil(this.remainingMs / 1000));
+        },
+        timerClass() {
+            return {
+                'timer-urgent': this.remainingMs <= TIMER_URGENT_MS,
+                'timer-warning': this.remainingMs > TIMER_URGENT_MS && this.remainingMs <= TIMER_WARNING_MS
+            };
+        },
+        sectionName() {
+            return this.timing ? SECTION_NAMES[this.timing.section] : '';
         },
         questions() {
             return this.assessment.multipleChoiceQuestions;
@@ -292,19 +385,22 @@ const AssessmentComponent = {
         },
         steps() {
             const review = !!this.result;
+            // While the assessment runs, only the current section can be opened: finished ones are locked.
+            const open = key => review || (this.timing && this.timing.section === key);
+            const limit = key => this.timing ? ' · ' + Math.round(this.timing.limits[TIME_KEYS[key]] / 60) + ' min' : '';
             const steps = [
                 {
-                    key: 'mc', label: 'Multiple Choice', enabled: true, done: this.allAnswered,
+                    key: 'mc', label: 'Multiple Choice', enabled: open('mc'), done: this.allAnswered,
                     meta: review ? `${this.result.correctCount}/${this.result.totalCount} correct`
-                        : `${this.answeredCount}/${this.questions.length} answered`
+                        : `${this.answeredCount}/${this.questions.length} answered` + limit('mc')
                 },
                 {
-                    key: 'coding', label: 'Coding', enabled: review || this.allAnswered, done: this.codingEdited,
-                    meta: review ? this.gradeMeta('coding') : (this.codingEdited ? 'Answered' : 'Not answered')
+                    key: 'coding', label: 'Coding', enabled: open('coding'), done: this.codingEdited,
+                    meta: review ? this.gradeMeta('coding') : (this.codingEdited ? 'Answered' : 'Not answered') + limit('coding')
                 },
                 {
-                    key: 'classic', label: 'Classic Question', enabled: review || this.allAnswered, done: this.classicAnswered,
-                    meta: review ? this.gradeMeta('classic') : (this.classicAnswered ? 'Answered' : 'Not answered')
+                    key: 'classic', label: 'Classic Question', enabled: open('classic'), done: this.classicAnswered,
+                    meta: review ? this.gradeMeta('classic') : (this.classicAnswered ? 'Answered' : 'Not answered') + limit('classic')
                 }
             ];
             if (review) {
@@ -326,11 +422,17 @@ const AssessmentComponent = {
             this.assessment = null;
             this.result = null;
             this.stopPolling();
+            this.stopTicking();
+            this.timing = null;
+            this.timeUpNote = '';
+            this.checkInError = '';
             this.evaluation = null;
             this.section = 'mc';
             this.mcIndex = 0;
             this.confirmingSubmit = false;
             this.submitError = '';
+            this.confirmingAdvance = false;
+            this.advanceError = '';
             try {
                 const response = await fetch('/api/assessment?level=' + encodeURIComponent(this.level.value), {
                     method: 'POST',
@@ -346,6 +448,7 @@ const AssessmentComponent = {
                 this.mcAnswers = data.multipleChoiceQuestions.map(() => null);
                 this.codingAnswer = data.codingQuestion.starterCode || '';
                 this.classicAnswer = '';
+                this.applyTiming(data.timing);
             } catch (e) {
                 console.error('Assessment error:', e);
                 this.error = 'Could not reach the server. Please try again.';
@@ -353,18 +456,19 @@ const AssessmentComponent = {
                 this.loading = false;
             }
         },
-        async submit() {
+        /** @param auto true when the time ran out (a click passes an event instead) */
+        async submit(auto) {
             this.submitting = true;
             this.submitError = '';
+            if (auto !== true) this.timeUpNote = '';
             try {
+                // The multiple-choice and coding answers were saved when their sections ended.
                 const response = await fetch('/api/assessment/submit', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'include',
                     body: JSON.stringify({
                         assessmentId: this.assessment.id,
-                        multipleChoiceAnswers: this.mcAnswers,
-                        codingAnswer: this.codingAnswer,
                         classicAnswer: this.classicAnswer
                     })
                 });
@@ -372,7 +476,14 @@ const AssessmentComponent = {
                 const data = await response.json();
                 if (!response.ok) {
                     this.submitError = data.message || 'Could not submit the assessment.';
+                    // An automatic submit stops retrying; show the error and let the user submit again.
+                    this.confirmingSubmit = true;
+                    this.stopTicking();
                     return;
+                }
+                this.stopTicking();
+                if (data.late) {
+                    this.timeUpNote = 'Time ran out before your classic answer reached the server, so it was not counted.';
                 }
                 this.result = data;
                 this.openSection('result');
@@ -380,9 +491,127 @@ const AssessmentComponent = {
             } catch (e) {
                 console.error('Submit error:', e);
                 this.submitError = 'Could not reach the server. Please try again.';
+                this.confirmingSubmit = true;
+                this.stopTicking();
             } finally {
                 this.submitting = false;
             }
+        },
+        /**
+         * Ends the current section (multiple choice or coding) and opens the next one; it can't be reopened.
+         * @param auto true when the time ran out (a click passes an event instead)
+         */
+        async advanceSection(auto) {
+            const current = this.timing.section;
+            this.advancing = true;
+            this.advanceError = '';
+            if (auto !== true) this.timeUpNote = '';
+            try {
+                const response = await fetch('/api/assessment/advance', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        assessmentId: this.assessment.id,
+                        section: current,
+                        multipleChoiceAnswers: current === 'mc' ? this.mcAnswers : null,
+                        codingAnswer: current === 'coding' ? this.codingAnswer : null
+                    })
+                });
+                if (this.handleUnauthorized(response)) return;
+                const data = await response.json();
+                if (!response.ok) {
+                    this.advanceError = data.message || 'Could not save your answers.';
+                    // An automatic advance stops retrying; show the error and let the user try again.
+                    this.confirmingAdvance = true;
+                    this.stopTicking();
+                    return;
+                }
+                if (data.late) {
+                    this.timeUpNote = `Time ran out before your answers to the ${SECTION_NAMES[current]} reached the server, so they were not counted.`;
+                }
+                this.applyTiming(data.timing);
+                this.openSection(data.timing.section);
+            } catch (e) {
+                console.error('Advance error:', e);
+                this.advanceError = 'Could not reach the server. Please try again.';
+                this.confirmingAdvance = true;
+                this.stopTicking();
+            } finally {
+                this.advancing = false;
+            }
+        },
+        applyTiming(timing) {
+            this.timing = timing;
+            this.clockOffset = timing.serverNow - Date.now();
+            this.now = Date.now();
+            this.lastCheckInAt = Date.now();
+            this.startTicking();
+        },
+        /** Asks the server for the current section's clock: keeps the session alive and corrects the countdown. */
+        async checkIn() {
+            this.lastCheckInAt = Date.now();
+            const section = this.timing.section;
+            try {
+                const response = await fetch('/api/assessment/timing?assessmentId=' + encodeURIComponent(this.assessment.id), {
+                    credentials: 'include'
+                });
+                if (this.handleUnauthorized(response)) return;
+                const data = await response.json();
+                // The section may have ended while the request was running; its answer is then out of date.
+                if (!this.timed || this.timing.section !== section) return;
+                if (!response.ok) {
+                    this.checkInError = data.message || 'This assessment is no longer active. Please start a new one.';
+                    this.stopTicking();
+                    return;
+                }
+                if (data.section === section) {
+                    this.timing = data;
+                    this.clockOffset = data.serverNow - Date.now();
+                }
+            } catch (e) {
+                // A network hiccup: the next check-in tries again.
+                console.error('Check-in error:', e);
+            }
+        },
+        startTicking() {
+            if (!this.tickTimer) {
+                this.tickTimer = setInterval(this.tick, 1000);
+            }
+        },
+        stopTicking() {
+            clearInterval(this.tickTimer);
+            this.tickTimer = null;
+        },
+        tick() {
+            this.now = Date.now();
+            if (!this.timed || this.advancing || this.submitting) return;
+            if (this.remainingMs === 0) {
+                this.timeUp();
+            } else if (this.now - this.lastCheckInAt >= CHECK_IN_INTERVAL_MS) {
+                this.checkIn();
+            }
+        },
+        timeUp() {
+            const current = this.timing.section;
+            this.timeUpNote = current === 'classic'
+                ? "Time's up: your assessment was submitted."
+                : `Time's up for the ${SECTION_NAMES[current]}: your answers were saved.`;
+            if (current === 'classic') {
+                this.submit(true);
+            } else {
+                this.advanceSection(true);
+            }
+        },
+        onVisibilityChange() {
+            // Background tabs run timers late; catch up as soon as the tab is visible again.
+            if (document.visibilityState === 'visible') this.tick();
+        },
+        timeUsedText(key) {
+            if (!this.result || !this.result.timeUsed) return '';
+            const used = this.result.timeUsed[TIME_KEYS[key]];
+            const limit = this.result.limits[TIME_KEYS[key]];
+            return used == null ? '' : `${formatSeconds(used)} of ${formatSeconds(limit)}`;
         },
         startPolling() {
             this.stopPolling();
@@ -436,6 +665,8 @@ const AssessmentComponent = {
         openSection(key) {
             this.section = key;
             this.confirmingSubmit = false;
+            this.confirmingAdvance = false;
+            this.advanceError = '';
             window.scrollTo({ top: 0 });
         },
         openQuestion(index) {
@@ -445,8 +676,10 @@ const AssessmentComponent = {
         nextFromQuestion() {
             if (this.mcIndex < this.questions.length - 1) {
                 this.openQuestion(this.mcIndex + 1);
-            } else {
+            } else if (this.result) {
                 this.openSection('coding');
+            } else {
+                this.confirmingAdvance = true;
             }
         },
         isAnswered(index) {
@@ -496,12 +729,16 @@ const AssessmentComponent = {
             return;
         }
         this.loadAssessment();
+        loadTimeLimits().then(limits => { this.timeLimits = limits; });
     },
     mounted() {
         window.addEventListener('beforeunload', this.warnBeforeUnload);
+        document.addEventListener('visibilitychange', this.onVisibilityChange);
     },
     unmounted() {
         window.removeEventListener('beforeunload', this.warnBeforeUnload);
+        document.removeEventListener('visibilitychange', this.onVisibilityChange);
         this.stopPolling();
+        this.stopTicking();
     }
 };

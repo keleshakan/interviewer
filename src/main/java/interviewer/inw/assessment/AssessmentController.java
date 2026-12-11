@@ -3,6 +3,7 @@ package interviewer.inw.assessment;
 import interviewer.inw.grading.GradingService;
 import interviewer.inw.learning.GradedQuestion;
 import interviewer.inw.learning.LearningService;
+import interviewer.inw.learning.SectionSeconds;
 import interviewer.inw.llm.LlmException;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.HttpStatus;
@@ -11,7 +12,11 @@ import org.springframework.web.bind.annotation.*;
 
 import java.io.Serializable;
 import java.security.Principal;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,15 +28,35 @@ public class AssessmentController {
     // Answers stay server-side so the browser never receives the correct options before submitting.
     private static final String SESSION_KEY = "currentAssessment";
 
+    /**
+     * How long after a section's deadline its answers are still accepted. The browser submits by itself at the
+     * deadline; this covers the network and browsers that slow down timers in background tabs.
+     */
+    static final Duration GRACE = Duration.ofSeconds(60);
+
     private final AssessmentGenerator generator;
     private final LearningService learningService;
     private final GradingService gradingService;
+    private final Clock clock;
+    private final TimeLimits timeLimits;
 
     public AssessmentController(AssessmentGenerator generator, LearningService learningService,
-                                GradingService gradingService) {
+                                GradingService gradingService, Clock clock, TimeLimits timeLimits) {
         this.generator = generator;
         this.learningService = learningService;
         this.gradingService = gradingService;
+        this.clock = clock;
+        this.timeLimits = timeLimits;
+    }
+
+    /** The time limits of every level in seconds, keyed by level ("junior", "mid", "senior"). */
+    @GetMapping("/time-limits")
+    public Map<String, SectionSeconds> timeLimits() {
+        Map<String, SectionSeconds> limits = new LinkedHashMap<>();
+        for (Seniority level : Seniority.values()) {
+            limits.put(level.value(), timeLimits.limits(level));
+        }
+        return limits;
     }
 
     @PostMapping
@@ -43,23 +68,74 @@ public class AssessmentController {
 
         GeneratedAssessment assessment = generator.generate(seniority);
         String id = UUID.randomUUID().toString();
-        session.setAttribute(SESSION_KEY, new StoredAssessment(id, seniority, assessment));
-        return ResponseEntity.ok(AssessmentView.from(id, seniority, assessment));
+        // The clock starts once the questions exist: generating them can take minutes on a local model.
+        Instant now = clock.instant();
+        StoredAssessment stored = StoredAssessment.start(id, seniority, timeLimits.limits(seniority), assessment, now);
+        session.setAttribute(SESSION_KEY, stored);
+        return ResponseEntity.ok(AssessmentView.from(id, seniority, assessment, TimingView.of(stored, now)));
+    }
+
+    /**
+     * The current section's clock, without changing anything. The page calls this every few minutes during a
+     * section: the request keeps the session alive (otherwise it expires after 30 idle minutes, shorter than the
+     * longest sections), and the answer corrects the countdown.
+     */
+    @GetMapping("/timing")
+    public ResponseEntity<?> timing(@RequestParam String assessmentId, HttpSession session) {
+        StoredAssessment stored = (StoredAssessment) session.getAttribute(SESSION_KEY);
+        ResponseEntity<?> problem = checkActive(stored, assessmentId);
+        if (problem != null) {
+            return problem;
+        }
+        return ResponseEntity.ok(TimingView.of(stored, clock.instant()));
+    }
+
+    /**
+     * Ends the current section (multiple choice or coding) with its answers and starts the clock of the next one.
+     * A section can't be reopened, so its answers are final here.
+     */
+    @PostMapping("/advance")
+    public ResponseEntity<?> advance(@RequestBody AdvanceRequest request, HttpSession session) {
+        StoredAssessment stored = (StoredAssessment) session.getAttribute(SESSION_KEY);
+        ResponseEntity<?> problem = checkActive(stored, request.assessmentId());
+        if (problem != null) {
+            return problem;
+        }
+        Section section = Section.fromValue(request.section()).orElse(null);
+        if (section != stored.section()) {
+            return conflict("This section has already ended. Please continue with the "
+                    + stored.section().value() + " section.");
+        }
+
+        Instant now = clock.instant();
+        boolean late = isLate(stored, now);
+        int seconds = secondsUsed(stored, now);
+        StoredAssessment updated = switch (section) {
+            case MULTIPLE_CHOICE -> stored.endMultipleChoice(late ? null : request.multipleChoiceAnswers(), seconds, now);
+            case CODING -> stored.endCoding(late ? "" : request.codingAnswer(), seconds, now);
+            case CLASSIC -> null;
+        };
+        if (updated == null) {
+            return conflict("The classic question is the last section: submit the assessment to finish it.");
+        }
+        session.setAttribute(SESSION_KEY, updated);
+        return ResponseEntity.ok(new AdvanceResult(TimingView.of(updated, now), late));
     }
 
     @PostMapping("/submit")
     public ResponseEntity<?> submit(@RequestBody SubmissionRequest request, HttpSession session, Principal principal) {
         StoredAssessment stored = (StoredAssessment) session.getAttribute(SESSION_KEY);
-        if (stored == null) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(Map.of("message", "No active assessment. Please start a new one."));
+        ResponseEntity<?> problem = checkActive(stored, request.assessmentId());
+        if (problem != null) {
+            return problem;
         }
-        // A newer generation (refresh, another tab, Try Again) replaces the stored one; never grade against it.
-        if (!stored.id().equals(request.assessmentId())) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(Map.of("message", "This assessment was replaced by a newer one (for example after a refresh "
-                            + "or in another tab). Please start a new assessment."));
+        if (stored.section() != Section.CLASSIC) {
+            return conflict("Finish the earlier sections before submitting.");
         }
+        Instant now = clock.instant();
+        boolean late = isLate(stored, now);
+        String classicAnswer = late ? "" : request.classicAnswer();
+        SectionSeconds timeUsed = stored.timeUsed().withClassic(secondsUsed(stored, now));
         GeneratedAssessment assessment = stored.assessment();
 
         List<GeneratedAssessment.MultipleChoiceQuestion> questions = assessment.multipleChoiceQuestions();
@@ -67,8 +143,7 @@ public class AssessmentController {
         List<GradedQuestion> graded = new ArrayList<>();
         int correct = 0;
         for (int i = 0; i < questions.size(); i++) {
-            Integer answer = request.multipleChoiceAnswers() != null && i < request.multipleChoiceAnswers().size()
-                    ? request.multipleChoiceAnswers().get(i) : null;
+            Integer answer = stored.multipleChoiceAnswers().get(i);
             GeneratedAssessment.MultipleChoiceQuestion q = questions.get(i);
             boolean isCorrect = answer != null && answer == q.correctOptionIndex();
             if (isCorrect) {
@@ -80,11 +155,12 @@ public class AssessmentController {
 
         // Saved before clearing the session, so a failed save can be retried by submitting again.
         Long resultId = learningService.record(principal.getName(), stored.level(), graded,
-                request.codingAnswer(), request.classicAnswer());
+                stored.codingAnswer(), classicAnswer, timeUsed);
         session.removeAttribute(SESSION_KEY);
         // Runs after the result is committed; the page polls GET /api/assessment/results/{id}/evaluation.
         gradingService.gradeInBackground(resultId, assessment);
-        return ResponseEntity.ok(new SubmissionResult(resultId, correct, questions.size(), results));
+        return ResponseEntity.ok(new SubmissionResult(resultId, correct, questions.size(), results, timeUsed,
+                stored.limits(), late));
     }
 
     @ExceptionHandler(LlmException.class)
@@ -92,18 +168,119 @@ public class AssessmentController {
         return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("message", e.getMessage()));
     }
 
-    record StoredAssessment(String id, Seniority level, GeneratedAssessment assessment) implements Serializable {
+    /** Null if {@code stored} is the assessment the request is about, otherwise the error response. */
+    private static ResponseEntity<?> checkActive(StoredAssessment stored, String assessmentId) {
+        if (stored == null) {
+            return conflict("No active assessment. Please start a new one.");
+        }
+        // A newer generation (refresh, another tab, Try Again) replaces the stored one; never grade against it.
+        if (!stored.id().equals(assessmentId)) {
+            return conflict("This assessment was replaced by a newer one (for example after a refresh "
+                    + "or in another tab). Please start a new assessment.");
+        }
+        return null;
     }
 
-    public record SubmissionRequest(String assessmentId, List<Integer> multipleChoiceAnswers, String codingAnswer,
-                                    String classicAnswer) {
+    private static ResponseEntity<?> conflict(String message) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", message));
+    }
+
+    /** Answers arriving this late are not counted: the section's time is over. */
+    private static boolean isLate(StoredAssessment stored, Instant now) {
+        return now.isAfter(stored.deadline().plus(GRACE));
+    }
+
+    /** Time spent in the current section, at most its limit (the grace period doesn't count as time used). */
+    private static int secondsUsed(StoredAssessment stored, Instant now) {
+        long seconds = Duration.between(stored.sectionStartedAt(), now).toSeconds();
+        return (int) Math.max(0, Math.min(seconds, stored.limit().toSeconds()));
+    }
+
+    /**
+     * The assessment in progress. Sections are taken in order; answers of a finished section are kept here and
+     * can't be changed any more.
+     *
+     * @param limits                every section's time limit in seconds, fixed when the assessment starts
+     * @param multipleChoiceAnswers one entry per question (null: unanswered); null until that section ends
+     * @param codingAnswer          null until the coding section ends
+     */
+    record StoredAssessment(String id, Seniority level, SectionSeconds limits, GeneratedAssessment assessment,
+                            Section section, Instant sectionStartedAt, List<Integer> multipleChoiceAnswers,
+                            String codingAnswer, SectionSeconds timeUsed) implements Serializable {
+
+        static StoredAssessment start(String id, Seniority level, SectionSeconds limits,
+                                      GeneratedAssessment assessment, Instant now) {
+            return new StoredAssessment(id, level, limits, assessment, Section.MULTIPLE_CHOICE, now, null, null,
+                    SectionSeconds.NONE);
+        }
+
+        /** The current section's time limit. */
+        Duration limit() {
+            return Duration.ofSeconds(switch (section) {
+                case MULTIPLE_CHOICE -> limits.multipleChoice();
+                case CODING -> limits.coding();
+                case CLASSIC -> limits.classic();
+            });
+        }
+
+        Instant deadline() {
+            return sectionStartedAt.plus(limit());
+        }
+
+        StoredAssessment endMultipleChoice(List<Integer> answers, int seconds, Instant now) {
+            int count = assessment.multipleChoiceQuestions().size();
+            // ArrayList: unanswered questions are null, which List.copyOf doesn't allow.
+            List<Integer> fixed = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                fixed.add(answers != null && i < answers.size() ? answers.get(i) : null);
+            }
+            return new StoredAssessment(id, level, limits, assessment, Section.CODING, now, fixed, codingAnswer,
+                    timeUsed.withMultipleChoice(seconds));
+        }
+
+        StoredAssessment endCoding(String answer, int seconds, Instant now) {
+            return new StoredAssessment(id, level, limits, assessment, Section.CLASSIC, now, multipleChoiceAnswers,
+                    answer, timeUsed.withCoding(seconds));
+        }
+    }
+
+    /**
+     * The clock of the current section.
+     *
+     * @param deadline  when the section ends, in epoch milliseconds (server time)
+     * @param serverNow the server's time when this was sent, so the browser can correct for its own clock
+     * @param limits    the time limit of every section, in seconds
+     */
+    public record TimingView(String section, long deadline, long serverNow, SectionSeconds limits) {
+        static TimingView of(StoredAssessment stored, Instant now) {
+            return new TimingView(stored.section().value(), stored.deadline().toEpochMilli(), now.toEpochMilli(),
+                    stored.limits());
+        }
+    }
+
+    /**
+     * @param section               the section being ended: "mc" or "coding"
+     * @param multipleChoiceAnswers for "mc": one option index per question, null if unanswered
+     * @param codingAnswer          for "coding": the code
+     */
+    public record AdvanceRequest(String assessmentId, String section, List<Integer> multipleChoiceAnswers,
+                                 String codingAnswer) {
+    }
+
+    /** @param late the answers arrived after the section's time was over and were not counted */
+    public record AdvanceResult(TimingView timing, boolean late) {
+    }
+
+    public record SubmissionRequest(String assessmentId, String classicAnswer) {
     }
 
     public record QuestionResult(Integer yourAnswer, int correctOptionIndex, boolean correct, String explanation) {
     }
 
+    /** @param late the classic answer arrived after its time was over and was not counted */
     public record SubmissionResult(Long resultId, int correctCount, int totalCount,
-                                   List<QuestionResult> multipleChoiceResults) {
+                                   List<QuestionResult> multipleChoiceResults, SectionSeconds timeUsed,
+                                   SectionSeconds limits, boolean late) {
     }
 
     public record AssessmentView(
@@ -112,15 +289,16 @@ public class AssessmentController {
             String levelLabel,
             List<MultipleChoiceView> multipleChoiceQuestions,
             CodingQuestionView codingQuestion,
-            ClassicQuestionView classicQuestion
+            ClassicQuestionView classicQuestion,
+            TimingView timing
     ) {
-        static AssessmentView from(String id, Seniority seniority, GeneratedAssessment a) {
+        static AssessmentView from(String id, Seniority seniority, GeneratedAssessment a, TimingView timing) {
             List<MultipleChoiceView> mc = a.multipleChoiceQuestions().stream()
                     .map(q -> new MultipleChoiceView(q.topic(), q.scenario(), q.code(), q.question(), q.options()))
                     .toList();
             return new AssessmentView(id, seniority.value(), seniority.label(), mc,
                     CodingQuestionView.from(a.codingQuestion()),
-                    new ClassicQuestionView(a.classicQuestion().scenario(), a.classicQuestion().question()));
+                    new ClassicQuestionView(a.classicQuestion().scenario(), a.classicQuestion().question()), timing);
         }
     }
 

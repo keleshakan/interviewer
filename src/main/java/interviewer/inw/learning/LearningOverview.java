@@ -10,9 +10,7 @@ public record LearningOverview(
         long assessmentCount,
         long questionCount,
         long correctCount,
-        /** Overall advice; null when the user has no results yet. */
         String summary,
-        /** Weakest topic first. */
         List<TopicSummary> topics
 ) {
 

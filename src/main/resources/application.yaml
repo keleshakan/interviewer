@@ -16,6 +16,11 @@ spring:
         dialect: org.hibernate.dialect.PostgreSQLDialect
     show-sql: false
 
+assessment:
+  # TEST PHASE: time limits are the production limits in Seniority.java times this factor, rounded to whole
+  # minutes (0.25: junior 12, mid 17, senior 22 minutes in total). Set to 1.0 for production (45 / 65 / 90).
+  time-scale: 0.25
+
 llm:
   base-url: http://localhost:1235/v1
   model: qwen2.5-coder-7b-instruct

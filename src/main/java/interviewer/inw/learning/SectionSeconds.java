@@ -1,0 +1,24 @@
+package interviewer.inw.learning;
+
+import java.io.Serializable;
+
+/**
+ * A number of seconds for each timed section of an assessment: the time used, or the time limit.
+ * A section that has not been taken yet is null.
+ */
+public record SectionSeconds(Integer multipleChoice, Integer coding, Integer classic) implements Serializable {
+
+    public static final SectionSeconds NONE = new SectionSeconds(null, null, null);
+
+    public SectionSeconds withMultipleChoice(int seconds) {
+        return new SectionSeconds(seconds, coding, classic);
+    }
+
+    public SectionSeconds withCoding(int seconds) {
+        return new SectionSeconds(multipleChoice, seconds, classic);
+    }
+
+    public SectionSeconds withClassic(int seconds) {
+        return new SectionSeconds(multipleChoice, coding, seconds);
+    }
+}

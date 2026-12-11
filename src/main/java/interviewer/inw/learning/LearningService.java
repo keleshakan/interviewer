@@ -37,14 +37,16 @@ public class LearningService {
      * Saves a submitted assessment: the graded multiple-choice questions, plus the coding and classic answers as
      * PENDING evaluations for background grading.
      *
+     * @param timeUsed seconds spent in each section
      * @return the id of the saved result
      */
     @Transactional
     public Long record(String username, Seniority seniority, List<GradedQuestion> graded,
-                       String codingAnswer, String classicAnswer) {
+                       String codingAnswer, String classicAnswer, SectionSeconds timeUsed) {
         User user = findUser(username);
         int correct = (int) graded.stream().filter(GradedQuestion::correct).count();
         AssessmentResult result = new AssessmentResult(user, seniority, correct, graded.size(), Instant.now());
+        result.setTimeUsed(timeUsed);
         for (int i = 0; i < graded.size(); i++) {
             GradedQuestion g = graded.get(i);
             GeneratedAssessment.MultipleChoiceQuestion q = g.question();

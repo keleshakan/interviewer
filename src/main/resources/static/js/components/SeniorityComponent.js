@@ -4,6 +4,33 @@ const SENIORITY_LEVELS = [
     { value: 'senior', label: 'Senior', icon: '🏆', description: '5+ years of experience. Complex algorithms, system design and optimization.' }
 ];
 
+// The time limits of every level come from the server: they depend on its assessment.time-scale setting.
+let timeLimitsRequest = null;
+
+/** Resolves to { junior: { multipleChoice, coding, classic }, ... } in seconds, or null if they can't be loaded. */
+function loadTimeLimits() {
+    if (!timeLimitsRequest) {
+        timeLimitsRequest = fetch('/api/assessment/time-limits', { credentials: 'include' })
+            .then(response => response.ok ? response.json() : null)
+            .catch(() => null)
+            .then(limits => {
+                if (!limits) timeLimitsRequest = null; // try again next time
+                return limits;
+            });
+    }
+    return timeLimitsRequest;
+}
+
+/** A level's limits in whole minutes, plus their total; null while unknown. */
+function limitMinutes(limits, level) {
+    const seconds = limits && limits[level];
+    if (!seconds) return null;
+    const mc = Math.round(seconds.multipleChoice / 60);
+    const coding = Math.round(seconds.coding / 60);
+    const classic = Math.round(seconds.classic / 60);
+    return { mc, coding, classic, total: mc + coding + classic };
+}
+
 const SeniorityComponent = {
     components: { AppNavbar },
     template: `
@@ -14,7 +41,7 @@ const SeniorityComponent = {
                 <div class="container">
                     <div class="dashboard-header">
                         <h2>Select Your Seniority</h2>
-                        <p class="subtitle-text">The assessment will be tailored to the level you choose</p>
+                        <p class="subtitle-text">The assessment will be tailored to the level you choose. Each part is timed separately, and you can't go back to a part once you've moved on.</p>
                     </div>
 
                     <div class="dashboard-grid">
@@ -28,6 +55,11 @@ const SeniorityComponent = {
                             <div class="card-icon">{{ level.icon }}</div>
                             <h3>{{ level.label }}</h3>
                             <p>{{ level.description }}</p>
+                            <p v-if="minutes(level.value)" class="level-time">
+                                ⏱ {{ minutes(level.value).total }} min:
+                                {{ minutes(level.value).mc }} multiple choice, {{ minutes(level.value).coding }} coding,
+                                {{ minutes(level.value).classic }} classic
+                            </p>
                         </div>
                     </div>
 
@@ -44,10 +76,17 @@ const SeniorityComponent = {
     data() {
         return {
             levels: SENIORITY_LEVELS,
-            selected: null
+            selected: null,
+            timeLimits: null
         };
     },
+    async created() {
+        this.timeLimits = await loadTimeLimits();
+    },
     methods: {
+        minutes(level) {
+            return limitMinutes(this.timeLimits, level);
+        },
         startAssessment() {
             this.$router.push({ path: '/interview/assessment', query: { level: this.selected } });
         }

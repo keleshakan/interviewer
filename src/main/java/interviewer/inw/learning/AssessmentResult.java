@@ -34,6 +34,13 @@ public class AssessmentResult {
     @Column(nullable = false)
     private Instant completedAt;
 
+    // Seconds spent in each timed section. Nullable: results saved before time limits existed have none.
+    private Integer multipleChoiceSeconds;
+
+    private Integer codingSeconds;
+
+    private Integer classicSeconds;
+
     @OneToMany(mappedBy = "result", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("questionNumber")
     private List<QuestionAttempt> attempts = new ArrayList<>();
@@ -85,6 +92,16 @@ public class AssessmentResult {
 
     public Instant getCompletedAt() {
         return completedAt;
+    }
+
+    public SectionSeconds getTimeUsed() {
+        return new SectionSeconds(multipleChoiceSeconds, codingSeconds, classicSeconds);
+    }
+
+    public void setTimeUsed(SectionSeconds timeUsed) {
+        this.multipleChoiceSeconds = timeUsed.multipleChoice();
+        this.codingSeconds = timeUsed.coding();
+        this.classicSeconds = timeUsed.classic();
     }
 
     public List<QuestionAttempt> getAttempts() {
