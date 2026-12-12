@@ -9,8 +9,7 @@ import java.util.List;
  */
 public record GeneratedAssessment(
         List<MultipleChoiceQuestion> multipleChoiceQuestions,
-        CodingQuestion codingQuestion,
-        ClassicQuestion classicQuestion
+        List<CodingQuestion> codingQuestions
 ) implements Serializable {
 
     /** {@code scenario} (the story) and {@code code} (a code snippet) are null when the question has none. */
@@ -26,35 +25,34 @@ public record GeneratedAssessment(
     }
 
     /**
-     * A program that reads standard input and writes standard output. {@code referenceSolution} and
-     * {@code testCases} are only used for grading and never sent to the browser. {@code testCases} is empty when
-     * no reliable tests could be built; the AI review then also judges correctness.
+     * A LeetCode-style problem: the candidate implements one method of {@code class Solution}. The hidden
+     * {@code harness} ({@code public class Main}) reads one parameter per input line, calls the solution and prints
+     * the result (see {@code JudgeProgram}). {@code harness}, {@code referenceSolution} and {@code testCases} are
+     * only used for grading and never sent to the browser. {@code testCases} is empty when no reliable tests could be
+     * built; the AI review then also judges correctness.
+     *
+     * @param difficulty     "Easy", "Medium" or "Medium-hard", from the level
+     * @param parameterNames the method's parameter names, one per input line, for showing the examples
      */
     public record CodingQuestion(
             String title,
-            String scenario,
+            String difficulty,
             String description,
-            String exampleInput,
-            String exampleOutput,
+            List<String> parameterNames,
+            List<Example> examples,
             String constraints,
             String starterCode,
+            String harness,
             String referenceSolution,
             List<TestCase> testCases
     ) implements Serializable {
     }
 
-    /** A hidden test: {@code expectedOutput} is what the reference solution printed for {@code input}. */
-    public record TestCase(String input, String expectedOutput) implements Serializable {
+    /** An example shown with the problem: {@code input} has one parameter per line, in LeetCode notation. */
+    public record Example(String input, String output) implements Serializable {
     }
 
-    /**
-     * An open-ended question answered in prose. It is not scored, so there is no expected answer.
-     * {@code scenario} is the story of a {@link ClassicKind#SCENARIO} question and null for the other kinds.
-     */
-    public record ClassicQuestion(
-            ClassicKind kind,
-            String scenario,
-            String question
-    ) implements Serializable {
+    /** A hidden test: {@code expectedOutput} is what the reference solution printed for {@code input}. */
+    public record TestCase(String input, String expectedOutput) implements Serializable {
     }
 }

@@ -4,7 +4,7 @@ import jakarta.persistence.*;
 
 import java.time.Instant;
 
-/** The candidate's coding or classic answer of one assessment, and its grade once grading has finished. */
+/** The candidate's answer to one coding question (older results: or the classic question), and its grade. */
 @Entity
 @Table(name = "answer_evaluations")
 public class AnswerEvaluation {

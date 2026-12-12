@@ -48,10 +48,13 @@ const DashboardComponent = {
                         <template v-else>
                             <div class="feedback-overview">
                                 <div class="feedback-score">
-                                    <span class="stat-number">{{ accuracy }}%</span>
+                                    <span class="stat-number">{{ averageText }}<span class="points-max"> / 100</span></span>
                                     <span class="stat-label">
-                                        accuracy over {{ overview.assessmentCount }}
-                                        {{ overview.assessmentCount === 1 ? 'assessment' : 'assessments' }}
+                                        <template v-if="overview.gradedCount">
+                                            average points over {{ overview.gradedCount }} graded
+                                            {{ overview.gradedCount === 1 ? 'assessment' : 'assessments' }}
+                                        </template>
+                                        <template v-else>no graded assessment yet</template>
                                     </span>
                                 </div>
                                 <p class="summary-text">{{ overview.summary }}</p>
@@ -88,8 +91,8 @@ const DashboardComponent = {
         hasResults() {
             return !!this.overview && this.overview.assessmentCount > 0;
         },
-        accuracy() {
-            return Math.round(this.overview.correctCount / this.overview.questionCount * 100);
+        averageText() {
+            return this.overview.averagePoints != null ? this.overview.averagePoints : '–';
         },
         topTopics() {
             // The API sorts topics weakest first, so these are the ones to work on.

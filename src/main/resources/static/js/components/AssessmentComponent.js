@@ -1,5 +1,5 @@
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
-// The coding answer is graded in the background; poll for the result. The classic question is not scored.
+// The two coding answers are graded in the background; poll for the result.
 const GRADING_POLL_INTERVAL_MS = 5000;
 const GRADING_POLL_TIMEOUT_MS = 15 * 60 * 1000;
 // The countdown turns amber, then red, when this little time is left in a section.
@@ -8,9 +8,11 @@ const TIMER_URGENT_MS = 60 * 1000;
 // During a section the page checks in with the server this often. That keeps the session alive (it expires after
 // 30 idle minutes, and a section can be longer) and corrects the countdown.
 const CHECK_IN_INTERVAL_MS = 5 * 60 * 1000;
-const SECTION_NAMES = { mc: 'multiple-choice questions', coding: 'coding question', classic: 'classic question' };
+const SECTION_NAMES = { mc: 'multiple-choice questions', coding: 'first coding question', coding2: 'second coding question' };
 // Keys of the server's SectionSeconds record.
-const TIME_KEYS = { mc: 'multipleChoice', coding: 'coding', classic: 'classic' };
+const TIME_KEYS = { mc: 'multipleChoice', coding: 'coding', coding2: 'secondCoding' };
+// The coding sections, in order; their answers are codingAnswers[0] and [1].
+const CODING_SECTIONS = ['coding', 'coding2'];
 
 function formatSeconds(seconds) {
     const s = Math.max(0, Math.round(seconds));
@@ -49,9 +51,9 @@ const AssessmentComponent = {
                     <div v-if="loading" class="info-section loading-box">
                         <div class="spinner"></div>
                         <h3>Generating your assessment…</h3>
-                        <p>The AI is writing 10 multiple-choice, 1 coding and 1 classic question. On a local model this can take a few minutes.</p>
+                        <p>The AI is writing 10 multiple-choice and 2 coding questions. On a local model this can take a few minutes.</p>
                         <p v-if="levelMinutes">Once it's ready you'll have {{ levelMinutes.total }} minutes: {{ levelMinutes.mc }} for the multiple-choice
-                            questions, {{ levelMinutes.coding }} for coding and {{ levelMinutes.classic }} for the classic question.
+                            questions and {{ levelMinutes.coding }} for each coding question.
                             The clock starts when the questions appear.</p>
                         <p>Once the questions appear, stay on this tab: switching to another tab or application is
                             detected, and every time you leave is counted.</p>
@@ -114,7 +116,7 @@ const AssessmentComponent = {
                             </div>
 
                             <div v-if="confirmingAdvance" class="submit-confirm">
-                                <p class="confirm-title">Move on to the coding question?</p>
+                                <p class="confirm-title">Move on to the coding questions?</p>
                                 <p>You can't come back to the multiple-choice questions. Their unused time doesn't carry over.</p>
                                 <div v-if="advanceError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ advanceError }}</div>
                                 <div class="page-footer">
@@ -136,36 +138,42 @@ const AssessmentComponent = {
                             </div>
                         </section>
 
-                        <section v-if="section === 'coding'" class="info-section">
+                        <section v-if="codingIndex !== null" :key="section" class="info-section">
+                            <div class="question-header">
+                                <span class="question-count">Coding question {{ codingIndex + 1 }} of {{ codingQuestions.length }}</span>
+                            </div>
                             <div class="coding-layout">
                                 <div class="problem-panel">
-                                    <h3>{{ assessment.codingQuestion.title }}</h3>
-                                    <p v-if="assessment.codingQuestion.scenario" class="scenario">{{ assessment.codingQuestion.scenario }}</p>
-                                    <p class="label">Your task</p>
-                                    <p class="prewrap">{{ assessment.codingQuestion.description }}</p>
-                                    <p class="label">Example input</p>
-                                    <pre>{{ assessment.codingQuestion.exampleInput }}</pre>
-                                    <p class="label">Example output</p>
-                                    <pre>{{ assessment.codingQuestion.exampleOutput }}</pre>
+                                    <div class="problem-title">
+                                        <h3>{{ codingProblem.title }}</h3>
+                                        <span v-if="codingProblem.difficulty" class="difficulty-chip"
+                                              :class="'difficulty-' + codingProblem.difficulty.toLowerCase()">{{ codingProblem.difficulty }}</span>
+                                    </div>
+                                    <p class="prewrap">{{ codingProblem.description }}</p>
+                                    <div v-for="(example, ei) in codingProblem.examples" :key="ei" class="example-block">
+                                        <p class="label">Example {{ ei + 1 }}</p>
+                                        <pre class="example-line"><span class="example-key">Input:</span> {{ example.input }}</pre>
+                                        <pre class="example-line"><span class="example-key">Output:</span> {{ example.output }}</pre>
+                                    </div>
                                     <p class="label">Constraints</p>
-                                    <p class="prewrap">{{ assessment.codingQuestion.constraints }}</p>
+                                    <p class="prewrap constraints">{{ codingProblem.constraints }}</p>
                                 </div>
                                 <div class="editor-panel">
                                     <p class="label">Your solution (Java)</p>
-                                    <p v-if="assessment.codingQuestion.hasTests && !result" class="editor-hint">
-                                        Your program is compiled and run against hidden test inputs.
-                                        Keep the way it reads the input and prints the result.
+                                    <p v-if="!result" class="editor-hint">
+                                        Implement the method in <code>class Solution</code>. Don't add a main method or
+                                        read input<span v-if="codingProblem.hasTests">: your class is run against hidden tests</span>.
                                     </p>
-                                    <textarea class="code-editor" v-model="codingAnswer" spellcheck="false"
+                                    <textarea class="code-editor" v-model="codingAnswers[codingIndex]" spellcheck="false"
                                               @keydown.tab="insertTab" :readonly="!!result"></textarea>
                                 </div>
                             </div>
 
                             <div v-if="confirmingAdvance" class="submit-confirm">
-                                <p class="confirm-title">Move on to the classic question?</p>
-                                <p>You can't come back to the coding question. Its unused time doesn't carry over.</p>
-                                <ul v-if="!codingEdited" class="confirm-warnings">
-                                    <li>You haven't changed the coding starter code.</li>
+                                <p class="confirm-title">Move on to the second coding question?</p>
+                                <p>You can't come back to the first coding question. Its unused time doesn't carry over.</p>
+                                <ul v-if="!codingEdited(0)" class="confirm-warnings">
+                                    <li>You haven't changed the starter code.</li>
                                 </ul>
                                 <div v-if="advanceError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ advanceError }}</div>
                                 <div class="page-footer">
@@ -176,27 +184,7 @@ const AssessmentComponent = {
                                 </div>
                             </div>
 
-                            <div v-else class="page-footer">
-                                <button v-if="result" type="button" class="btn btn-secondary"
-                                        @click="openQuestion(questions.length - 1)">← Back to Questions</button>
-                                <span v-else></span>
-                                <button type="button" class="btn btn-primary btn-inline"
-                                        @click="result ? openSection('classic') : confirmingAdvance = true">Continue to Classic Question →</button>
-                            </div>
-                        </section>
-
-                        <section v-if="section === 'classic'" class="info-section">
-                            <div v-if="assessment.classicQuestion.kind" class="question-header">
-                                <span class="question-count">Classic question</span>
-                                <span class="topic-chip">{{ assessment.classicQuestion.kind }}</span>
-                            </div>
-                            <p v-if="assessment.classicQuestion.scenario" class="scenario">{{ assessment.classicQuestion.scenario }}</p>
-                            <p class="question-text">{{ assessment.classicQuestion.question }}</p>
-                            <textarea class="text-answer" v-model="classicAnswer"
-                                      placeholder="Write your answer here…" :readonly="!!result"></textarea>
-                            <p class="editor-hint">This question is not scored. Answer in your own words: it shows how you think.</p>
-
-                            <div v-if="confirmingSubmit" class="submit-confirm">
+                            <div v-else-if="confirmingSubmit" class="submit-confirm">
                                 <p class="confirm-title">Submit your assessment?</p>
                                 <p>You won't be able to change your answers afterwards.</p>
                                 <ul v-if="submitWarnings.length" class="confirm-warnings">
@@ -212,8 +200,16 @@ const AssessmentComponent = {
                                 </div>
                             </div>
 
+                            <div v-else-if="codingIndex === 0" class="page-footer">
+                                <button v-if="result" type="button" class="btn btn-secondary"
+                                        @click="openQuestion(questions.length - 1)">← Back to Questions</button>
+                                <span v-else></span>
+                                <button type="button" class="btn btn-primary btn-inline"
+                                        @click="result ? openSection('coding2') : confirmingAdvance = true">Continue to Coding 2 →</button>
+                            </div>
+
                             <div v-else class="page-footer">
-                                <button v-if="result" type="button" class="btn btn-secondary" @click="openSection('coding')">← Back to Coding</button>
+                                <button v-if="result" type="button" class="btn btn-secondary" @click="openSection('coding')">← Back to Coding 1</button>
                                 <span v-else></span>
                                 <button v-if="result" type="button" class="btn btn-primary btn-inline"
                                         @click="openSection('result')">View Result →</button>
@@ -223,9 +219,16 @@ const AssessmentComponent = {
                         </section>
 
                         <section v-if="section === 'result'" class="info-section result-section">
-                            <p class="score">{{ result.correctCount }} / {{ result.totalCount }}</p>
-                            <p>{{ scorePercent }}% of the multiple-choice questions answered correctly</p>
-                            <p v-if="timeUsedText('mc')" class="time-used">Time used: {{ timeUsedText('mc') }}</p>
+                            <p class="score">{{ shownPoints }}<span class="score-max"> / {{ result.points.max }}</span></p>
+                            <p>{{ pointsNote }}</p>
+                            <p class="points-breakdown">
+                                Multiple choice: <strong>{{ result.points.multipleChoice }} / {{ result.points.multipleChoiceMax }}</strong>
+                                ({{ result.correctCount }} of {{ result.totalCount }} correct, {{ pointsPerQuestion }} points each)
+                                <template v-for="part in evaluationParts" :key="part.key">
+                                    · {{ part.label }}: <strong>{{ partPointsText(part) }}</strong>
+                                </template>
+                            </p>
+                            <p v-if="timeUsedText('mc')" class="time-used">Multiple choice time used: {{ timeUsedText('mc') }}</p>
 
                             <div class="result-grid">
                                 <button v-for="(r, i) in result.multipleChoiceResults" :key="i" type="button"
@@ -242,7 +245,7 @@ const AssessmentComponent = {
                                     <div class="evaluation-head">
                                         <h3>{{ part.label }}</h3>
                                         <span v-if="part.state === 'done'" class="evaluation-score">
-                                            {{ part.data.score }}<span class="evaluation-max">/100</span>
+                                            {{ part.data.points }}<span class="evaluation-max">/{{ part.data.maxPoints }}</span>
                                         </span>
                                     </div>
                                     <p v-if="timeUsedText(part.key)" class="time-used">Time used: {{ timeUsedText(part.key) }}</p>
@@ -265,21 +268,6 @@ const AssessmentComponent = {
                                         </p>
                                         <p v-if="part.data.feedback" class="evaluation-feedback">{{ part.data.feedback }}</p>
                                     </template>
-                                </div>
-                                <div class="evaluation-card">
-                                    <div class="evaluation-head">
-                                        <h3>Classic Question</h3>
-                                    </div>
-                                    <p v-if="timeUsedText('classic')" class="time-used">Time used: {{ timeUsedText('classic') }}</p>
-                                    <p class="evaluation-note">
-                                        {{ classicAnswered ? 'Your answer was saved.' : 'Not answered.' }} This question is not scored.
-                                    </p>
-                                </div>
-                                <div v-if="result.focusLoss" class="evaluation-card">
-                                    <div class="evaluation-head">
-                                        <h3>Staying on the Page</h3>
-                                    </div>
-                                    <p class="evaluation-note">{{ focusLossText }}</p>
                                 </div>
                             </div>
 
@@ -319,8 +307,8 @@ const AssessmentComponent = {
             section: 'mc',
             mcIndex: 0,
             mcAnswers: [],
-            codingAnswer: '',
-            classicAnswer: '',
+            // One answer per coding question.
+            codingAnswers: [],
             confirmingSubmit: false,
             submitting: false,
             submitError: '',
@@ -400,24 +388,50 @@ const AssessmentComponent = {
             const index = this.mcAnswers.indexOf(null);
             return index === -1 ? this.questions.length - 1 : index;
         },
-        codingEdited() {
-            return this.codingAnswer.trim() !== (this.assessment.codingQuestion.starterCode || '').trim();
+        /** 0 or 1 while a coding section is open, otherwise null. */
+        codingIndex() {
+            const index = CODING_SECTIONS.indexOf(this.section);
+            return index === -1 ? null : index;
         },
-        classicAnswered() {
-            return this.classicAnswer.trim() !== '';
+        codingQuestions() {
+            return this.assessment.codingQuestions;
         },
-        scorePercent() {
-            return Math.round(this.result.correctCount / this.result.totalCount * 100);
+        codingProblem() {
+            return this.codingQuestions[this.codingIndex];
+        },
+        /** The total out of 100 from the server; null while a coding answer is graded or if one could not be. */
+        totalPoints() {
+            return this.evaluation && this.evaluation.totalPoints != null ? this.evaluation.totalPoints : null;
+        },
+        anyCodingFailed() {
+            return this.evaluationParts.some(part => part.state === 'failed');
+        },
+        /** The total once known; until then the multiple-choice points plus the coding answers graded so far. */
+        shownPoints() {
+            if (this.totalPoints != null) return this.totalPoints;
+            return this.evaluationParts.filter(part => part.state === 'done')
+                .reduce((sum, part) => sum + part.data.points, this.result.points.multipleChoice);
+        },
+        pointsNote() {
+            if (this.totalPoints != null) return 'points in total';
+            if (this.anyCodingFailed) {
+                return 'points so far. A coding answer could not be graded, so there is no total.';
+            }
+            return `points so far. The coding answers (up to ${this.result.points.codingMax} points each) are still being graded.`;
+        },
+        pointsPerQuestion() {
+            return this.result.totalCount ? this.result.points.multipleChoiceMax / this.result.totalCount : 0;
         },
         inProgress() {
             return !!this.assessment && !this.result;
         },
         evaluationParts() {
             return [
-                { key: 'coding', label: 'Coding' }
-            ].map(part => {
+                { key: 'coding', label: 'Coding 1' },
+                { key: 'coding2', label: 'Coding 2' }
+            ].map((part, i) => {
                 // undefined: not loaded yet; null: the server has no grading for this part.
-                const data = this.evaluation ? this.evaluation[part.key] : undefined;
+                const data = this.evaluation ? (this.evaluation.coding[i] || null) : undefined;
                 let state;
                 if (data === null || (data && data.status === 'FAILED')) {
                     state = 'failed';
@@ -440,35 +454,24 @@ const AssessmentComponent = {
             const steps = [
                 {
                     key: 'mc', label: 'Multiple Choice', enabled: open('mc'), done: this.allAnswered,
-                    meta: review ? `${this.result.correctCount}/${this.result.totalCount} correct`
+                    meta: review ? `${this.result.points.multipleChoice}/${this.result.points.multipleChoiceMax} points`
                         : `${this.answeredCount}/${this.questions.length} answered` + limit('mc')
                 },
-                {
-                    key: 'coding', label: 'Coding', enabled: open('coding'), done: this.codingEdited,
-                    meta: review ? this.gradeMeta('coding') : (this.codingEdited ? 'Answered' : 'Not answered') + limit('coding')
-                },
-                {
-                    key: 'classic', label: 'Classic Question', enabled: open('classic'), done: this.classicAnswered,
-                    meta: review ? (this.classicAnswered ? 'Answered · not scored' : 'Not answered')
-                        : (this.classicAnswered ? 'Answered' : 'Not answered') + limit('classic')
-                }
+                ...this.evaluationParts.map((part, i) => ({
+                    key: part.key, label: part.label, enabled: open(part.key), done: this.codingEdited(i),
+                    meta: review ? this.gradeMeta(part)
+                        : (this.codingEdited(i) ? 'Answered' : 'Not answered') + limit(part.key)
+                }))
             ];
             if (review) {
-                steps.push({ key: 'result', label: 'Result', enabled: true, done: false, meta: `${this.scorePercent}%` });
+                const total = this.totalPoints != null ? `${this.totalPoints}/${this.result.points.max} points`
+                    : this.anyCodingFailed ? 'No total' : 'Grading…';
+                steps.push({ key: 'result', label: 'Result', enabled: true, done: false, meta: total });
             }
             return steps;
         },
-        focusLossText() {
-            const loss = this.result.focusLoss;
-            if (!loss.timesLeft) return 'You stayed on the assessment page the whole time.';
-            return `You left the assessment window ${loss.timesLeft} ${loss.timesLeft === 1 ? 'time' : 'times'}, `
-                + `${formatSeconds(loss.secondsAway)} in total. This is recorded, not scored.`;
-        },
         submitWarnings() {
-            const warnings = [];
-            if (!this.codingEdited) warnings.push("You haven't changed the coding starter code.");
-            if (!this.classicAnswered) warnings.push('Your classic answer is empty.');
-            return warnings;
+            return this.codingEdited(1) ? [] : ["You haven't changed the starter code of the second coding question."];
         }
     },
     methods: {
@@ -506,8 +509,7 @@ const AssessmentComponent = {
                 }
                 this.assessment = data;
                 this.mcAnswers = data.multipleChoiceQuestions.map(() => null);
-                this.codingAnswer = data.codingQuestion.starterCode || '';
-                this.classicAnswer = '';
+                this.codingAnswers = data.codingQuestions.map(q => q.starterCode || '');
                 this.applyTiming(data.timing);
             } catch (e) {
                 console.error('Assessment error:', e);
@@ -522,14 +524,14 @@ const AssessmentComponent = {
             this.submitError = '';
             if (auto !== true) this.timeUpNote = '';
             try {
-                // The multiple-choice and coding answers were saved when their sections ended.
+                // The multiple-choice and first coding answers were saved when their sections ended.
                 const response = await fetch('/api/assessment/submit', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'include',
                     body: JSON.stringify({
                         assessmentId: this.assessment.id,
-                        classicAnswer: this.classicAnswer
+                        codingAnswer: this.codingAnswers[1]
                     })
                 });
                 if (this.handleUnauthorized(response)) return;
@@ -543,7 +545,7 @@ const AssessmentComponent = {
                 }
                 this.stopTicking();
                 if (data.late) {
-                    this.timeUpNote = 'Time ran out before your classic answer reached the server, so it was not counted.';
+                    this.timeUpNote = 'Time ran out before your second coding answer reached the server, so it was not counted.';
                 }
                 this.result = data;
                 this.openSection('result');
@@ -558,7 +560,8 @@ const AssessmentComponent = {
             }
         },
         /**
-         * Ends the current section (multiple choice or coding) and opens the next one; it can't be reopened.
+         * Ends the current section (multiple choice or the first coding question) and opens the next one; it can't
+         * be reopened.
          * @param auto true when the time ran out (a click passes an event instead)
          */
         async advanceSection(auto) {
@@ -575,7 +578,7 @@ const AssessmentComponent = {
                         assessmentId: this.assessment.id,
                         section: current,
                         multipleChoiceAnswers: current === 'mc' ? this.mcAnswers : null,
-                        codingAnswer: current === 'coding' ? this.codingAnswer : null
+                        codingAnswer: current === 'coding' ? this.codingAnswers[0] : null
                     })
                 });
                 if (this.handleUnauthorized(response)) return;
@@ -654,10 +657,10 @@ const AssessmentComponent = {
         },
         timeUp() {
             const current = this.timing.section;
-            this.timeUpNote = current === 'classic'
+            this.timeUpNote = current === 'coding2'
                 ? "Time's up: your assessment was submitted."
                 : `Time's up for the ${SECTION_NAMES[current]}: your answers were saved.`;
-            if (current === 'classic') {
+            if (current === 'coding2') {
                 this.submit(true);
             } else {
                 this.advanceSection(true);
@@ -754,11 +757,20 @@ const AssessmentComponent = {
             }
             this.pollTimer = setTimeout(() => this.pollEvaluation(id, startedAt), GRADING_POLL_INTERVAL_MS);
         },
-        gradeMeta(key) {
-            const part = this.evaluationParts.find(p => p.key === key);
-            if (part.state === 'done') return `${part.data.score}/100`;
+        gradeMeta(part) {
+            if (part.state === 'done') return `${part.data.points}/${part.data.maxPoints} points`;
             if (part.state === 'failed') return 'Not graded';
             return 'Grading…';
+        },
+        partPointsText(part) {
+            if (part.state === 'done') return `${part.data.points} / ${part.data.maxPoints}`;
+            if (part.state === 'failed') return 'not graded';
+            return 'grading…';
+        },
+        /** Whether the answer to coding question {@code index} differs from its starter code. */
+        codingEdited(index) {
+            const answer = this.codingAnswers[index] || '';
+            return answer.trim() !== (this.codingQuestions[index].starterCode || '').trim();
         },
         handleUnauthorized(response) {
             if (response.status !== 401) return false;
@@ -813,7 +825,8 @@ const AssessmentComponent = {
             event.preventDefault();
             const el = event.target;
             const start = el.selectionStart;
-            this.codingAnswer = this.codingAnswer.slice(0, start) + '    ' + this.codingAnswer.slice(el.selectionEnd);
+            const answer = this.codingAnswers[this.codingIndex];
+            this.codingAnswers[this.codingIndex] = answer.slice(0, start) + '    ' + answer.slice(el.selectionEnd);
             this.$nextTick(() => { el.selectionStart = el.selectionEnd = start + 4; });
         },
         warnBeforeUnload(event) {

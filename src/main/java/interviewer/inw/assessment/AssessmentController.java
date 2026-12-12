@@ -1,6 +1,7 @@
 package interviewer.inw.assessment;
 
 import interviewer.inw.grading.GradingService;
+import interviewer.inw.learning.AssessmentPoints;
 import interviewer.inw.learning.FocusLoss;
 import interviewer.inw.learning.GradedQuestion;
 import interviewer.inw.learning.LearningService;
@@ -126,7 +127,8 @@ public class AssessmentController {
     }
 
     /**
-     * Ends the current section (multiple choice or coding) with its answers and starts the clock of the next one.
+     * Ends the current section (multiple choice or the first coding question) with its answers and starts the clock
+     * of the next one.
      * A section can't be reopened, so its answers are final here.
      */
     @PostMapping("/advance")
@@ -148,10 +150,10 @@ public class AssessmentController {
         StoredAssessment updated = switch (section) {
             case MULTIPLE_CHOICE -> stored.endMultipleChoice(late ? null : request.multipleChoiceAnswers(), seconds, now);
             case CODING -> stored.endCoding(late ? "" : request.codingAnswer(), seconds, now);
-            case CLASSIC -> null;
+            case SECOND_CODING -> null;
         };
         if (updated == null) {
-            return conflict("The classic question is the last section: submit the assessment to finish it.");
+            return conflict("The second coding question is the last section: submit the assessment to finish it.");
         }
         session.setAttribute(SESSION_KEY, updated);
         return ResponseEntity.ok(new AdvanceResult(TimingView.of(updated, now), late));
@@ -164,13 +166,13 @@ public class AssessmentController {
         if (problem != null) {
             return problem;
         }
-        if (stored.section() != Section.CLASSIC) {
+        if (stored.section() != Section.SECOND_CODING) {
             return conflict("Finish the earlier sections before submitting.");
         }
         Instant now = clock.instant();
         boolean late = isLate(stored, now);
-        String classicAnswer = late ? "" : request.classicAnswer();
-        SectionSeconds timeUsed = stored.timeUsed().withClassic(secondsUsed(stored, now));
+        String secondCodingAnswer = late ? "" : orEmpty(request.codingAnswer());
+        SectionSeconds timeUsed = stored.timeUsed().withSecondCoding(secondsUsed(stored, now));
         FocusLog log = focusLog(session, stored.id());
         FocusLoss focusLoss = log == null ? FocusLoss.NONE : log.result(now);
         GeneratedAssessment assessment = stored.assessment();
@@ -192,13 +194,13 @@ public class AssessmentController {
 
         // Saved before clearing the session, so a failed save can be retried by submitting again.
         Long resultId = learningService.record(principal.getName(), stored.level(), graded,
-                stored.codingAnswer(), classicAnswer, timeUsed, focusLoss);
+                List.of(orEmpty(stored.codingAnswer()), secondCodingAnswer), timeUsed, focusLoss);
         session.removeAttribute(SESSION_KEY);
         session.removeAttribute(FOCUS_KEY);
         // Runs after the result is committed; the page polls GET /api/assessment/results/{id}/evaluation.
         gradingService.gradeInBackground(resultId, assessment);
         return ResponseEntity.ok(new SubmissionResult(resultId, correct, questions.size(), results, timeUsed,
-                stored.limits(), late, focusLoss));
+                stored.limits(), late, focusLoss, PointsView.of(correct, questions.size())));
     }
 
     @ExceptionHandler(LlmException.class)
@@ -225,6 +227,10 @@ public class AssessmentController {
                 ? log : null;
     }
 
+    private static String orEmpty(String text) {
+        return text == null ? "" : text;
+    }
+
     private static ResponseEntity<?> conflict(String message) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", message));
     }
@@ -246,7 +252,8 @@ public class AssessmentController {
      *
      * @param limits                every section's time limit in seconds, fixed when the assessment starts
      * @param multipleChoiceAnswers one entry per question (null: unanswered); null until that section ends
-     * @param codingAnswer          null until the coding section ends
+     * @param codingAnswer          the answer to the first coding question; null until its section ends (the second
+     *                              one arrives with the submission)
      */
     record StoredAssessment(String id, Seniority level, SectionSeconds limits, GeneratedAssessment assessment,
                             Section section, Instant sectionStartedAt, List<Integer> multipleChoiceAnswers,
@@ -263,7 +270,7 @@ public class AssessmentController {
             return Duration.ofSeconds(switch (section) {
                 case MULTIPLE_CHOICE -> limits.multipleChoice();
                 case CODING -> limits.coding();
-                case CLASSIC -> limits.classic();
+                case SECOND_CODING -> limits.secondCoding();
             });
         }
 
@@ -283,8 +290,8 @@ public class AssessmentController {
         }
 
         StoredAssessment endCoding(String answer, int seconds, Instant now) {
-            return new StoredAssessment(id, level, limits, assessment, Section.CLASSIC, now, multipleChoiceAnswers,
-                    answer, timeUsed.withCoding(seconds));
+            return new StoredAssessment(id, level, limits, assessment, Section.SECOND_CODING, now,
+                    multipleChoiceAnswers, answer, timeUsed.withCoding(seconds));
         }
     }
 
@@ -335,7 +342,7 @@ public class AssessmentController {
     }
 
     /**
-     * @param section               the section being ended: "mc" or "coding"
+     * @param section               the section being ended: "mc" or "coding" (the first coding question)
      * @param multipleChoiceAnswers for "mc": one option index per question, null if unanswered
      * @param codingAnswer          for "coding": the code
      */
@@ -347,7 +354,8 @@ public class AssessmentController {
     public record AdvanceResult(TimingView timing, boolean late) {
     }
 
-    public record SubmissionRequest(String assessmentId, String classicAnswer) {
+    /** @param codingAnswer the answer to the second coding question, the last section */
+    public record SubmissionRequest(String assessmentId, String codingAnswer) {
     }
 
     /** @param state "left" or "back" */
@@ -358,12 +366,26 @@ public class AssessmentController {
     }
 
     /**
-     * @param late      the classic answer arrived after its time was over and was not counted
+     * @param late      the second coding answer arrived after its time was over and was not counted
      * @param focusLoss how often and how long the candidate left the page
+     * @param points    the multiple-choice points; the coding points and the total follow from the evaluation
      */
     public record SubmissionResult(Long resultId, int correctCount, int totalCount,
                                    List<QuestionResult> multipleChoiceResults, SectionSeconds timeUsed,
-                                   SectionSeconds limits, boolean late, FocusLoss focusLoss) {
+                                   SectionSeconds limits, boolean late, FocusLoss focusLoss, PointsView points) {
+    }
+
+    /**
+     * Points known at submitting (see {@link AssessmentPoints}): 4 per correct multiple-choice question.
+     *
+     * @param codingMax the highest points of each coding question
+     */
+    public record PointsView(int multipleChoice, int multipleChoiceMax, int codingMax, int max) {
+        static PointsView of(int correct, int questionCount) {
+            return new PointsView(AssessmentPoints.multipleChoice(correct),
+                    AssessmentPoints.multipleChoiceMax(questionCount), AssessmentPoints.CODING_MAX,
+                    AssessmentPoints.max(questionCount));
+        }
     }
 
     public record AssessmentView(
@@ -371,8 +393,7 @@ public class AssessmentController {
             String level,
             String levelLabel,
             List<MultipleChoiceView> multipleChoiceQuestions,
-            CodingQuestionView codingQuestion,
-            ClassicQuestionView classicQuestion,
+            List<CodingQuestionView> codingQuestions,
             TimingView timing
     ) {
         static AssessmentView from(String id, Seniority seniority, GeneratedAssessment a, TimingView timing) {
@@ -380,16 +401,7 @@ public class AssessmentController {
                     .map(q -> new MultipleChoiceView(q.topic(), q.scenario(), q.code(), q.question(), q.options()))
                     .toList();
             return new AssessmentView(id, seniority.value(), seniority.label(), mc,
-                    CodingQuestionView.from(a.codingQuestion()),
-                    ClassicQuestionView.from(a.classicQuestion()), timing);
-        }
-    }
-
-    /** @param kind the kind's label, e.g. "Architecture"; {@code scenario} is null unless it is a scenario question */
-    public record ClassicQuestionView(String kind, String scenario, String question) {
-
-        static ClassicQuestionView from(GeneratedAssessment.ClassicQuestion q) {
-            return new ClassicQuestionView(q.kind().label(), q.scenario(), q.question());
+                    a.codingQuestions().stream().map(CodingQuestionView::from).toList(), timing);
         }
     }
 
@@ -397,13 +409,30 @@ public class AssessmentController {
                                      List<String> options) {
     }
 
-    /** The coding question without the reference solution and the hidden tests. */
-    public record CodingQuestionView(String title, String scenario, String description, String exampleInput,
-                                     String exampleOutput, String constraints, String starterCode, boolean hasTests) {
+    /** The LeetCode-style problem as the candidate sees it: never the harness, reference solution or tests. */
+    public record CodingQuestionView(String title, String difficulty, String description, List<ExampleView> examples,
+                                     String constraints, String starterCode, boolean hasTests) {
         static CodingQuestionView from(GeneratedAssessment.CodingQuestion q) {
-            return new CodingQuestionView(q.title(), q.scenario(), q.description(), q.exampleInput(),
-                    q.exampleOutput(), q.constraints(), q.starterCode(),
-                    q.testCases() != null && !q.testCases().isEmpty());
+            List<String> names = q.parameterNames() == null ? List.of() : q.parameterNames();
+            List<ExampleView> examples = q.examples() == null ? List.of()
+                    : q.examples().stream().map(e -> ExampleView.of(e, names)).toList();
+            return new CodingQuestionView(q.title(), q.difficulty(), q.description(), examples, q.constraints(),
+                    q.starterCode(), q.testCases() != null && !q.testCases().isEmpty());
+        }
+    }
+
+    /** @param input "nums = [2,7,11,15], target = 9" when every input line has a parameter name, else the raw lines */
+    public record ExampleView(String input, String output) {
+        static ExampleView of(GeneratedAssessment.Example example, List<String> parameterNames) {
+            List<String> lines = example.input().strip().lines().map(String::strip).toList();
+            if (lines.size() != parameterNames.size()) {
+                return new ExampleView(String.join("\n", lines), example.output());
+            }
+            List<String> pairs = new ArrayList<>();
+            for (int i = 0; i < lines.size(); i++) {
+                pairs.add(parameterNames.get(i) + " = " + lines.get(i));
+            }
+            return new ExampleView(String.join(", ", pairs), example.output());
         }
     }
 }

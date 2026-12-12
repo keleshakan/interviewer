@@ -32,7 +32,7 @@ public class TimeLimits {
     /** The limit of every section of {@code level}, in seconds. */
     public SectionSeconds limits(Seniority level) {
         return new SectionSeconds(seconds(level, Section.MULTIPLE_CHOICE), seconds(level, Section.CODING),
-                seconds(level, Section.CLASSIC));
+                seconds(level, Section.SECOND_CODING));
     }
 
     private int seconds(Seniority level, Section section) {

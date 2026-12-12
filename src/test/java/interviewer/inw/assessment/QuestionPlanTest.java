@@ -9,10 +9,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.util.ArrayList;
-import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -42,32 +40,11 @@ class QuestionPlanTest {
             assertThat(plan.conceptQuestions()).extracting(ConceptQuestion::kind)
                     .doesNotHaveDuplicates().isSubsetOf(AssessmentSchema.CONCEPT_KINDS);
 
-            List<Story> stories = new ArrayList<>(plan.storyQuestions().stream().map(StoryQuestion::story).toList());
-            stories.add(plan.codingStory());
-            if (plan.classicQuestion().story() != null) {
-                stories.add(plan.classicQuestion().story());
-            }
+            List<Story> stories = plan.storyQuestions().stream().map(StoryQuestion::story).toList();
             assertThat(stories).extracting(Story::setting).doesNotHaveDuplicates();
             assertThat(stories).extracting(Story::role).doesNotHaveDuplicates();
             assertThat(stories).extracting(Story::opening).doesNotHaveDuplicates();
         }
-    }
-
-    @Test
-    void theClassicQuestionIsOfEveryKindAcrossAssessments() {
-        Set<ClassicKind> kinds = EnumSet.noneOf(ClassicKind.class);
-        for (long seed = 0; seed < 100; seed++) {
-            QuestionPlan.ClassicPlan classic = QuestionPlan.random(Seniority.MID, new Random(seed)).classicQuestion();
-            kinds.add(classic.kind());
-            if (classic.kind().hasStory()) {
-                assertThat(classic.story()).isNotNull();
-                assertThat(classic.subject()).isNull();
-            } else {
-                assertThat(classic.story()).isNull();
-                assertThat(classic.kind().subjects()).contains(classic.subject());
-            }
-        }
-        assertThat(kinds).containsExactlyInAnyOrder(ClassicKind.values());
     }
 
     @ParameterizedTest
@@ -89,6 +66,27 @@ class QuestionPlanTest {
         assertThat(themes).extracting(CodeTheme::topic).isSubsetOf(AssessmentSchema.TOPICS);
         assertThat(themes.stream().map(CodeTheme::topic).distinct().count())
                 .isGreaterThanOrEqualTo(AssessmentSchema.CODE_QUESTIONS);
+    }
+
+    @Test
+    void theTwoCodingQuestionsHaveTheLevelsDifficultyAndDifferentVaryingPatterns() {
+        for (Seniority level : Seniority.values()) {
+            Set<String> patterns = new HashSet<>();
+            for (int seed = 0; seed < 40; seed++) {
+                List<QuestionPlan.CodingPlan> coding = QuestionPlan.random(level, new Random(seed)).codingQuestions();
+                assertThat(coding).hasSize(AssessmentSchema.CODING_QUESTIONS);
+                assertThat(coding).extracting(QuestionPlan.CodingPlan::pattern).doesNotHaveDuplicates();
+                for (QuestionPlan.CodingPlan plan : coding) {
+                    assertThat(plan.difficulty()).isEqualTo(CodingPatterns.difficulty(level));
+                    assertThat(CodingPatterns.forLevel(level)).contains(plan.pattern());
+                    patterns.add(plan.pattern());
+                }
+            }
+            assertThat(patterns).hasSizeGreaterThan(3);
+        }
+        assertThat(CodingPatterns.difficulty(Seniority.JUNIOR)).isEqualTo("Easy");
+        assertThat(CodingPatterns.difficulty(Seniority.MID)).isEqualTo("Medium");
+        assertThat(CodingPatterns.difficulty(Seniority.SENIOR)).isEqualTo("Medium-hard");
     }
 
     @Test
@@ -123,12 +121,12 @@ class QuestionPlanTest {
         ConceptQuestion concept = plan.conceptQuestions().getFirst();
         assertThat(text).contains("conceptQuestions, in this order:\n1. Topic: " + concept.topic()
                 + ". Kind: " + concept.kind() + ".");
-        assertThat(text).contains("codingQuestion story: Setting: " + plan.codingStory().setting());
-        QuestionPlan.ClassicPlan classic = plan.classicQuestion();
-        assertThat(text).contains("classicQuestion: " + classic.kind().label().toLowerCase(Locale.ROOT)
-                + " question, ");
-        assertThat(text).contains(classic.kind().hasStory() ? "Story: Setting: " + classic.story().setting()
-                : "Subject: " + classic.subject() + ".");
+        List<QuestionPlan.CodingPlan> coding = plan.codingQuestions();
+        assertThat(text).contains("codingQuestions, in this order:\n1. An original " + coding.get(0).difficulty()
+                + " LeetCode-style problem whose solution uses " + coding.get(0).pattern() + ".\n2. An original "
+                + coding.get(1).difficulty() + " LeetCode-style problem whose solution uses "
+                + coding.get(1).pattern() + ".");
+        assertThat(text).doesNotContain("classic");
         assertThat(text).doesNotContain("You are");
     }
 }

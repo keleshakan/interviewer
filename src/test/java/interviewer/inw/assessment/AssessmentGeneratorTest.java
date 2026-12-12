@@ -3,9 +3,11 @@ package interviewer.inw.assessment;
 import interviewer.inw.assessment.AssessmentGenerator.LlmCodeQuestion;
 import interviewer.inw.assessment.AssessmentGenerator.LlmCodingQuestion;
 import interviewer.inw.assessment.AssessmentGenerator.LlmConceptQuestion;
+import interviewer.inw.assessment.AssessmentGenerator.LlmExample;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStory;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStoryQuestion;
 import interviewer.inw.assessment.GeneratedAssessment.CodingQuestion;
+import interviewer.inw.assessment.GeneratedAssessment.Example;
 import interviewer.inw.assessment.GeneratedAssessment.TestCase;
 import interviewer.inw.grading.CodeRunner;
 import org.junit.jupiter.api.Test;
@@ -18,17 +20,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Building the hidden tests of a coding question from its reference solution (no LLM involved). */
 class AssessmentGeneratorTest {
 
+    /** The reference solution: only class Solution, as the candidate writes it. */
     private static final String DIVIDE = """
-            import java.util.Scanner;
-
-            public class Main {
-                static int solve(int a, int b) {
+            class Solution {
+                public int divide(int a, int b) {
                     return a / b;
                 }
+            }
+            """;
 
+    /** The hidden harness: one parameter per input line, read with the server's Judge helper. */
+    private static final String HARNESS = """
+            public class Main {
                 public static void main(String[] args) {
-                    Scanner in = new Scanner(System.in);
-                    System.out.println(solve(in.nextInt(), in.nextInt()));
+                    int a = Judge.readInt();
+                    int b = Judge.readInt();
+                    Judge.print(new Solution().divide(a, b));
                 }
             }
             """;
@@ -37,30 +44,45 @@ class AssessmentGeneratorTest {
 
     @Test
     void expectedOutputsComeFromRunningTheReferenceSolution() {
-        // The model's example output is wrong (6 / 3 is 2), "6 3" repeats the example and "1 0" crashes.
-        CodingQuestion question = generator.toCodingQuestion(
-                coding("6 3", "3", DIVIDE, List.of("10 2", "9 3", "6 3\n", "1 0", "7 7")));
+        // The model's first example output is wrong (6 / 3 is 2), "6\n3" repeats it and "1\n0" crashes.
+        CodingQuestion question = generator.toCodingQuestion(coding(
+                List.of(new LlmExample("6\n3", "3"), new LlmExample("8\n2", "4")), DIVIDE,
+                List.of("10\n2", "9\n3", "6\n3\n", "1\n0", "7\n7")), "Easy");
 
-        assertThat(question.exampleOutput()).isEqualTo("2");
-        assertThat(question.testCases()).extracting(TestCase::input).containsExactly("6 3", "10 2", "9 3", "7 7");
-        assertThat(question.testCases()).extracting(TestCase::expectedOutput).containsExactly("2", "5", "3", "1");
-        assertThat(question.referenceSolution()).isEqualTo(DIVIDE);
+        assertThat(question.examples()).containsExactly(new Example("6\n3", "2"), new Example("8\n2", "4"));
+        assertThat(question.testCases()).extracting(TestCase::input)
+                .containsExactly("6\n3", "8\n2", "10\n2", "9\n3", "7\n7");
+        assertThat(question.testCases()).extracting(TestCase::expectedOutput).containsExactly("2", "4", "5", "3", "1");
+        assertThat(question.referenceSolution()).isEqualTo(DIVIDE.strip());
+        assertThat(question.harness()).isEqualTo(HARNESS.strip());
+        assertThat(question.difficulty()).isEqualTo("Easy");
+        assertThat(question.parameterNames()).containsExactly("a", "b");
     }
 
     @Test
-    void aReferenceThatDoesNotCompileGivesNoTests() {
-        CodingQuestion question = generator.toCodingQuestion(
-                coding("6 3", "2", "public class Main { broken }", List.of("10 2", "9 3", "7 7")));
+    void anExampleTheReferenceFailsOnIsDropped() {
+        CodingQuestion question = generator.toCodingQuestion(coding(
+                List.of(new LlmExample("6\n3", "2"), new LlmExample("1\n0", "0")), DIVIDE,
+                List.of("10\n2", "9\n3", "7\n7")), "Easy");
+
+        assertThat(question.examples()).containsExactly(new Example("6\n3", "2"));
+    }
+
+    @Test
+    void aReferenceThatDoesNotCompileGivesNoTestsButKeepsTheExamples() {
+        CodingQuestion question = generator.toCodingQuestion(coding(
+                List.of(new LlmExample("6\n3", "2")), "class Solution { broken }",
+                List.of("10\n2", "9\n3", "7\n7")), "Easy");
 
         assertThat(question.testCases()).isEmpty();
-        assertThat(question.exampleOutput()).isEqualTo("2");
+        assertThat(question.examples()).containsExactly(new Example("6\n3", "2"));
     }
 
     @Test
     void tooFewUsableTestsGiveNoTests() {
         // Only "6 3" and "10 2" run; the rest divide by zero.
-        CodingQuestion question = generator.toCodingQuestion(
-                coding("6 3", "2", DIVIDE, List.of("10 2", "1 0", "2 0", "3 0")));
+        CodingQuestion question = generator.toCodingQuestion(coding(
+                List.of(new LlmExample("6\n3", "2")), DIVIDE, List.of("10\n2", "1\n0", "2\n0", "3\n0")), "Easy");
 
         assertThat(question.testCases()).isEmpty();
     }
@@ -68,8 +90,8 @@ class AssessmentGeneratorTest {
     @Test
     void testsWhoseOutputsAreAllTheSameGiveNoTests() {
         // Every expected output is 1, so a placeholder "return 1" would pass every test.
-        CodingQuestion question = generator.toCodingQuestion(
-                coding("3 3", "1", DIVIDE, List.of("5 5", "7 7", "9 9")));
+        CodingQuestion question = generator.toCodingQuestion(coding(
+                List.of(new LlmExample("3\n3", "1")), DIVIDE, List.of("5\n5", "7\n7", "9\n9")), "Easy");
 
         assertThat(question.testCases()).isEmpty();
     }
@@ -121,12 +143,12 @@ class AssessmentGeneratorTest {
 
     @Test
     void theSchemaRequiresCodeForCodeQuestionsOnly() {
-        String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.schema(ClassicKind.SCENARIO));
+        String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.schema());
 
         // "required" lists the properties in order, and property order is generation order.
         assertThat(schema)
-                .contains("\"required\":[\"storyQuestions\",\"codeQuestions\",\"conceptQuestions\",\"codingQuestion\","
-                        + "\"classicQuestion\"]")
+                .contains("\"required\":[\"storyQuestions\",\"codeQuestions\",\"conceptQuestions\","
+                        + "\"codingQuestions\"]")
                 .contains("\"required\":[\"topic\",\"scenario\",\"code\",\"question\",\"correctAnswer\","
                         + "\"wrongAnswers\",\"explanation\"]")
                 .contains("\"required\":[\"topic\",\"kind\",\"code\",\"question\",\"correctAnswer\","
@@ -136,34 +158,11 @@ class AssessmentGeneratorTest {
                 .contains("\"required\":[\"setting\",\"situation\",\"details\"]");
         // Only the code questions' snippet has a minimum length.
         assertThat(schema.split("\"minLength\":" + AssessmentSchema.MIN_CODE_LENGTH).length - 1).isEqualTo(1);
-        // Stories for the story questions, the coding question and the classic question.
-        assertThat(schema.split("\"setting\":").length - 1).isEqualTo(3);
-        // The classic question is not scored, so the model writes no expected answer for it.
-        assertThat(schema).contains("\"required\":[\"scenario\",\"question\"]").doesNotContain("expectedPoints");
-    }
-
-    @Test
-    void onlyAScenarioClassicQuestionHasAStory() {
-        for (ClassicKind kind : ClassicKind.values()) {
-            String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.schema(kind));
-            int stories = schema.split("\"setting\":").length - 1;
-            assertThat(stories).as(kind.name()).isEqualTo(kind == ClassicKind.SCENARIO ? 3 : 2);
-        }
-    }
-
-    @Test
-    void theClassicStoryIsKeptForScenarioQuestionsOnly() {
-        AssessmentGenerator.LlmClassicQuestion llm = new AssessmentGenerator.LlmClassicQuestion(
-                new AssessmentGenerator.LlmStory("Setting.", "Situation.", "Details."), " What would you do? ");
-
-        GeneratedAssessment.ClassicQuestion scenario =
-                AssessmentGenerator.toClassicQuestion(ClassicKind.SCENARIO, llm);
-        assertThat(scenario.scenario()).isEqualTo("Setting.\n\nSituation.\n\nDetails.");
-        assertThat(scenario.question()).isEqualTo("What would you do?");
-
-        GeneratedAssessment.ClassicQuestion opinion = AssessmentGenerator.toClassicQuestion(ClassicKind.OPINION, llm);
-        assertThat(opinion.kind()).isEqualTo(ClassicKind.OPINION);
-        assertThat(opinion.scenario()).isNull();
+        // Only the story questions have a story; the LeetCode-style coding questions have none.
+        assertThat(schema.split("\"setting\":").length - 1).isEqualTo(1);
+        assertThat(schema).contains("\"required\":[\"title\",\"description\",\"parameterNames\",\"examples\","
+                + "\"constraints\",\"starterCode\",\"referenceSolution\",\"harness\",\"testInputs\"]");
+        assertThat(schema).doesNotContain("classicQuestion").doesNotContain("expectedPoints");
     }
 
     @Test
@@ -195,14 +194,6 @@ class AssessmentGeneratorTest {
         assertThat(AssessmentGenerator.cleanCode(null)).isNull();
     }
 
-    @Test
-    void theCodingStoryIsKept() {
-        CodingQuestion question = generator.toCodingQuestion(
-                coding("6 3", "2", "public class Main { broken }", List.of()));
-
-        assertThat(question.scenario()).isEqualTo("You run a shop.\n\nSplit the bill.\n\nUp to 100 people.");
-    }
-
     private static LlmCodeQuestion code(String question) {
         return new LlmCodeQuestion("Java Language", "predict the output", "int x = 1;\nSystem.out.println(x);",
                 question, "A", List.of("B", "C", "D"), "E");
@@ -217,9 +208,8 @@ class AssessmentGeneratorTest {
                 "A", List.of("B", "C", "D"), "E");
     }
 
-    private static LlmCodingQuestion coding(String exampleInput, String exampleOutput, String reference,
-                                            List<String> testInputs) {
-        return new LlmCodingQuestion("Divide", new LlmStory("You run a shop.", "Split the bill.", "Up to 100 people."),
-                "Print a / b.", exampleInput, exampleOutput, "1 <= a, b <= 100", "starter", reference, testInputs);
+    private static LlmCodingQuestion coding(List<LlmExample> examples, String reference, List<String> testInputs) {
+        return new LlmCodingQuestion("Divide", "Return a divided by b.", List.of("a", "b"), examples,
+                "1 <= a, b <= 100", "class Solution {}", reference, HARNESS, testInputs);
     }
 }

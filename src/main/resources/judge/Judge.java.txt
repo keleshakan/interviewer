@@ -1,0 +1,156 @@
+/** Server-provided input and output helper for LeetCode-style problems: one parameter per input line. */
+final class Judge {
+
+    private static final java.io.BufferedReader IN = new java.io.BufferedReader(
+            new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
+
+    private Judge() {
+    }
+
+    static int readInt() {
+        return Integer.parseInt(line());
+    }
+
+    static long readLong() {
+        return Long.parseLong(line());
+    }
+
+    static double readDouble() {
+        return Double.parseDouble(line());
+    }
+
+    static boolean readBoolean() {
+        return Boolean.parseBoolean(line());
+    }
+
+    static String readString() {
+        return unquote(line());
+    }
+
+    static int[] readIntArray() {
+        return items(line()).stream().mapToInt(Integer::parseInt).toArray();
+    }
+
+    static long[] readLongArray() {
+        return items(line()).stream().mapToLong(Long::parseLong).toArray();
+    }
+
+    static String[] readStringArray() {
+        return items(line()).stream().map(Judge::unquote).toArray(String[]::new);
+    }
+
+    static java.util.List<Integer> readIntList() {
+        return items(line()).stream().map(Integer::valueOf).collect(java.util.stream.Collectors.toList());
+    }
+
+    static int[][] readIntMatrix() {
+        java.util.List<String> rows = items(line());
+        int[][] matrix = new int[rows.size()][];
+        for (int i = 0; i < rows.size(); i++) {
+            matrix[i] = items(rows.get(i)).stream().mapToInt(Integer::parseInt).toArray();
+        }
+        return matrix;
+    }
+
+    static char[][] readCharMatrix() {
+        java.util.List<String> rows = items(line());
+        char[][] matrix = new char[rows.size()][];
+        for (int i = 0; i < rows.size(); i++) {
+            java.util.List<String> cells = items(rows.get(i));
+            matrix[i] = new char[cells.size()];
+            for (int j = 0; j < cells.size(); j++) {
+                matrix[i][j] = unquote(cells.get(j)).charAt(0);
+            }
+        }
+        return matrix;
+    }
+
+    /** Prints a result in LeetCode notation: [1,2], [[1],[2]], "text", true, 2.50000. */
+    static void print(Object value) {
+        System.out.println(format(value));
+    }
+
+    static String format(Object value) {
+        if (value == null) {
+            return "null";
+        }
+        if (value instanceof String || value instanceof Character) {
+            return "\"" + value + "\"";
+        }
+        if (value instanceof Double || value instanceof Float) {
+            return String.format(java.util.Locale.ROOT, "%.5f", ((Number) value).doubleValue());
+        }
+        if (value instanceof java.util.Collection<?> collection) {
+            java.util.StringJoiner joiner = new java.util.StringJoiner(",", "[", "]");
+            for (Object item : collection) {
+                joiner.add(format(item));
+            }
+            return joiner.toString();
+        }
+        if (value.getClass().isArray()) {
+            java.util.StringJoiner joiner = new java.util.StringJoiner(",", "[", "]");
+            for (int i = 0; i < java.lang.reflect.Array.getLength(value); i++) {
+                joiner.add(format(java.lang.reflect.Array.get(value, i)));
+            }
+            return joiner.toString();
+        }
+        return String.valueOf(value);
+    }
+
+    private static String line() {
+        try {
+            String line = IN.readLine();
+            if (line == null) {
+                throw new IllegalStateException("Missing input line");
+            }
+            return line.trim();
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** The top-level items of "[a,b,[c,d],"x,y"]", respecting nested brackets and quoted strings. */
+    private static java.util.List<String> items(String text) {
+        String s = text.trim();
+        if (!s.startsWith("[") || !s.endsWith("]")) {
+            throw new IllegalArgumentException("Expected a [...] list but got: " + text);
+        }
+        s = s.substring(1, s.length() - 1).trim();
+        java.util.List<String> items = new java.util.ArrayList<>();
+        if (s.isEmpty()) {
+            return items;
+        }
+        int depth = 0;
+        int start = 0;
+        boolean quoted = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (quoted) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    quoted = false;
+                }
+            } else if (c == '"') {
+                quoted = true;
+            } else if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                items.add(s.substring(start, i).trim());
+                start = i + 1;
+            }
+        }
+        items.add(s.substring(start).trim());
+        return items;
+    }
+
+    private static String unquote(String text) {
+        String s = text.trim();
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+            return s.substring(1, s.length() - 1).replace("\\\"", "\"").replace("\\\\", "\\");
+        }
+        return s;
+    }
+}

@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
@@ -34,22 +35,21 @@ public class LearningService {
     }
 
     /**
-     * Saves a submitted assessment: the graded multiple-choice questions, the coding answer as a PENDING evaluation
-     * for background grading, and the classic answer, which is not scored.
+     * Saves a submitted assessment: the graded multiple-choice questions and the two coding answers as PENDING
+     * evaluations for background grading.
      *
+     * @param codingAnswers the answers to the coding questions, in order
      * @param timeUsed seconds spent in each section
      * @param focusLoss how often and how long the candidate left the page
      * @return the id of the saved result
      */
     @Transactional
     public Long record(String username, Seniority seniority, List<GradedQuestion> graded,
-                       String codingAnswer, String classicAnswer, SectionSeconds timeUsed,
-                       FocusLoss focusLoss) {
+                       List<String> codingAnswers, SectionSeconds timeUsed, FocusLoss focusLoss) {
         User user = findUser(username);
         int correct = (int) graded.stream().filter(GradedQuestion::correct).count();
         AssessmentResult result = new AssessmentResult(user, seniority, correct, graded.size(), Instant.now());
         result.setTimeUsed(timeUsed);
-        result.setClassicAnswer(classicAnswer);
         result.setFocusLoss(focusLoss);
         for (int i = 0; i < graded.size(); i++) {
             GradedQuestion g = graded.get(i);
@@ -57,13 +57,22 @@ public class LearningService {
             result.addAttempt(new QuestionAttempt(i + 1, q.topic(), q.scenario(), q.code(), q.question(),
                     optionText(q, g.answer()), q.options().get(q.correctOptionIndex()), g.correct(), q.explanation()));
         }
-        result.addEvaluation(new AnswerEvaluation(AnswerType.CODING, codingAnswer));
+        for (int i = 0; i < codingAnswers.size(); i++) {
+            result.addEvaluation(new AnswerEvaluation(AssessmentPoints.codingType(i), codingAnswers.get(i)));
+        }
         return resultRepository.save(result).getId();
     }
 
     @Transactional(readOnly = true)
     public LearningOverview overview(String username) {
-        List<QuestionAttempt> attempts = attemptRepository.findAllForUser(findUser(username).getId());
+        User user = findUser(username);
+        List<QuestionAttempt> attempts = attemptRepository.findAllForUser(user.getId());
+        List<Integer> totals = resultRepository.findAllWithEvaluationsForUser(user.getId()).stream()
+                .map(AssessmentPoints::total)
+                .filter(Objects::nonNull)
+                .toList();
+        Integer averagePoints = totals.isEmpty() ? null
+                : (int) Math.round(totals.stream().mapToInt(Integer::intValue).average().orElse(0));
 
         long assessmentCount = attempts.stream().map(a -> a.getResult().getId()).distinct().count();
         long correctCount = attempts.stream().filter(QuestionAttempt::isCorrect).count();
@@ -76,7 +85,7 @@ public class LearningService {
                         .thenComparing(Comparator.comparingLong(TopicSummary::attempts).reversed()))
                 .toList();
 
-        return new LearningOverview(assessmentCount, attempts.size(), correctCount,
+        return new LearningOverview(assessmentCount, attempts.size(), correctCount, averagePoints, totals.size(),
                 attempts.isEmpty() ? null : summaryText(topics), topics);
     }
 

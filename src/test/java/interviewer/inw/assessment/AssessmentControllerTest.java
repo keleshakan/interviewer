@@ -7,7 +7,6 @@ import interviewer.inw.assessment.AssessmentController.FocusRequest;
 import interviewer.inw.assessment.AssessmentController.StoredAssessment;
 import interviewer.inw.assessment.AssessmentController.SubmissionRequest;
 import interviewer.inw.assessment.AssessmentController.SubmissionResult;
-import interviewer.inw.assessment.GeneratedAssessment.ClassicQuestion;
 import interviewer.inw.assessment.GeneratedAssessment.CodingQuestion;
 import interviewer.inw.assessment.GeneratedAssessment.MultipleChoiceQuestion;
 import interviewer.inw.grading.GradingService;
@@ -38,7 +37,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** Per-section time limits: a mid-level assessment has 10 min multiple choice, 15 min coding, 5 min classic. */
+/** Per-section time limits: a mid-level assessment has 10 min multiple choice and 15 min per coding question. */
 class AssessmentControllerTest {
 
     private static final Instant START = Instant.parse("2026-12-11T10:00:00Z");
@@ -46,8 +45,12 @@ class AssessmentControllerTest {
 
     private static final GeneratedAssessment ASSESSMENT = new GeneratedAssessment(
             List.of(question(0), question(1), question(2)),
-            new CodingQuestion("Sum", null, "Print a + b.", "1 2", "3", "small", "// starter", "solution", List.of()),
-            new ClassicQuestion(ClassicKind.ARCHITECTURE, null, "Explain a trade-off."));
+            List.of(new CodingQuestion("Sum", "Medium", "Return a + b.", List.of("a", "b"),
+                            List.of(new GeneratedAssessment.Example("1\n2", "3")), "small", "// starter", "harness",
+                            "solution", List.of()),
+                    new CodingQuestion("Max", "Medium", "Return the largest number.", List.of("nums"),
+                            List.of(new GeneratedAssessment.Example("[1,3,2]", "3")), "small", "// second starter",
+                            "harness", "solution", List.of())));
 
     private final MutableClock clock = new MutableClock(START);
     private final AssessmentGenerator generator = mock(AssessmentGenerator.class);
@@ -66,14 +69,14 @@ class AssessmentControllerTest {
             clock.advance(Duration.ofMinutes(3));
             return ASSESSMENT;
         });
-        when(learningService.record(any(), any(), anyList(), any(), any(), any(), any())).thenReturn(42L);
+        when(learningService.record(any(), any(), anyList(), anyList(), any(), any())).thenReturn(42L);
 
         AssessmentView view = body(controller.create("mid", session));
         assessmentId = view.id();
         assertThat(view.timing().section()).isEqualTo("mc");
         assertThat(view.timing().deadline()).isEqualTo(START.plus(Duration.ofMinutes(3 + 10)).toEpochMilli());
         assertThat(view.timing().serverNow()).isEqualTo(START.plus(Duration.ofMinutes(3)).toEpochMilli());
-        assertThat(view.timing().limits()).isEqualTo(new SectionSeconds(10 * 60, 15 * 60, 5 * 60));
+        assertThat(view.timing().limits()).isEqualTo(new SectionSeconds(10 * 60, 15 * 60, 15 * 60));
     }
 
     @Test
@@ -164,22 +167,24 @@ class AssessmentControllerTest {
     }
 
     @Test
-    void theClassicSectionEndsOnlyBySubmitting() {
+    void theSecondCodingSectionEndsOnlyBySubmitting() {
         body(controller.advance(mc(List.of(0, 1, 2)), session));
-        body(controller.advance(coding("code"), session));
+        AdvanceResult second = body(controller.advance(coding("code"), session));
+        assertThat(second.timing().section()).isEqualTo("coding2");
+        assertThat(second.timing().deadline()).isEqualTo(clock.instant().plus(Duration.ofMinutes(15)).toEpochMilli());
 
         ResponseEntity<?> response = controller.advance(
-                new AdvanceRequest(assessmentId, "classic", null, null), session);
+                new AdvanceRequest(assessmentId, "coding2", null, "more code"), session);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     }
 
     @Test
-    void submittingBeforeTheClassicSectionIsRejected() {
+    void submittingBeforeTheSecondCodingSectionIsRejected() {
         ResponseEntity<?> response = controller.submit(new SubmissionRequest(assessmentId, "text"), session, USER);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        verify(learningService, never()).record(any(), any(), anyList(), any(), any(), any(), any());
+        verify(learningService, never()).record(any(), any(), anyList(), anyList(), any(), any());
     }
 
     @Test
@@ -190,32 +195,37 @@ class AssessmentControllerTest {
         body(controller.advance(coding("my code"), session));
         clock.advance(Duration.ofMinutes(4));
 
-        SubmissionResult result = body(controller.submit(new SubmissionRequest(assessmentId, "my text"), session, USER));
+        SubmissionResult result = body(controller.submit(
+                new SubmissionRequest(assessmentId, "my second code"), session, USER));
 
         // Question i has correct option i: answers 0, 0, 2 get questions 1 and 3 right.
         assertThat(result.correctCount()).isEqualTo(2);
         assertThat(result.late()).isFalse();
         SectionSeconds expected = new SectionSeconds(8 * 60, 15 * 60, 4 * 60);
         assertThat(result.timeUsed()).isEqualTo(expected);
-        assertThat(result.limits()).isEqualTo(new SectionSeconds(10 * 60, 15 * 60, 5 * 60));
+        assertThat(result.limits()).isEqualTo(new SectionSeconds(10 * 60, 15 * 60, 15 * 60));
         assertThat(result.focusLoss()).isEqualTo(FocusLoss.NONE);
-        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq("my code"), eq("my text"),
-                eq(expected), eq(FocusLoss.NONE));
+        // 4 points per correct question; this test assessment has 3 questions, so 12 + 2 x 30 coding.
+        assertThat(result.points()).isEqualTo(new AssessmentController.PointsView(8, 12, 30, 72));
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(),
+                eq(List.of("my code", "my second code")), eq(expected), eq(FocusLoss.NONE));
         verify(gradingService).gradeInBackground(42L, ASSESSMENT);
         assertThat(session.getAttribute("currentAssessment")).isNull();
     }
 
     @Test
-    void aLateClassicAnswerIsNotCounted() {
+    void aLateSecondCodingAnswerIsNotCounted() {
         body(controller.advance(mc(List.of(0, 1, 2)), session));
         body(controller.advance(coding("my code"), session));
-        clock.advance(Duration.ofMinutes(5).plus(AssessmentController.GRACE).plusSeconds(1));
+        clock.advance(Duration.ofMinutes(15).plus(AssessmentController.GRACE).plusSeconds(1));
 
-        SubmissionResult result = body(controller.submit(new SubmissionRequest(assessmentId, "my text"), session, USER));
+        SubmissionResult result = body(controller.submit(
+                new SubmissionRequest(assessmentId, "my second code"), session, USER));
 
         assertThat(result.late()).isTrue();
-        assertThat(result.timeUsed().classic()).isEqualTo(5 * 60);
-        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq("my code"), eq(""), any(), any());
+        assertThat(result.timeUsed().secondCoding()).isEqualTo(15 * 60);
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("my code", "")),
+                any(), any());
     }
 
     @Test
@@ -226,8 +236,8 @@ class AssessmentControllerTest {
         AssessmentView view = body(testPhase.create("mid", testSession));
         Instant started = clock.instant();
 
-        // At 50%: 10 min -> 5, 15 min -> 8 (7.5 rounded), 5 min -> 3 (2.5 rounded).
-        assertThat(view.timing().limits()).isEqualTo(new SectionSeconds(5 * 60, 8 * 60, 3 * 60));
+        // At 50%: 10 min -> 5, 15 min -> 8 (7.5 rounded).
+        assertThat(view.timing().limits()).isEqualTo(new SectionSeconds(5 * 60, 8 * 60, 8 * 60));
         assertThat(view.timing().deadline()).isEqualTo(started.plus(Duration.ofMinutes(5)).toEpochMilli());
 
         clock.advance(Duration.ofMinutes(6)); // over the 5-minute limit, within the grace period
@@ -241,16 +251,30 @@ class AssessmentControllerTest {
     }
 
     @Test
+    void theCodingQuestionsAreSentWithoutTheirSecretsAndWithNamedExampleParameters() {
+        AssessmentView assessment = AssessmentView.from(assessmentId, Seniority.MID, ASSESSMENT, null);
+        assertThat(assessment.codingQuestions()).extracting(AssessmentController.CodingQuestionView::title)
+                .containsExactly("Sum", "Max");
+        AssessmentController.CodingQuestionView view = assessment.codingQuestions().getFirst();
+
+        assertThat(view.difficulty()).isEqualTo("Medium");
+        assertThat(view.examples()).containsExactly(new AssessmentController.ExampleView("a = 1, b = 2", "3"));
+        assertThat(view.starterCode()).isEqualTo("// starter");
+        assertThat(AssessmentController.ExampleView.of(new GeneratedAssessment.Example("[1,2]", "3"),
+                List.of("a", "b")).input()).as("lines and names do not match").isEqualTo("[1,2]");
+    }
+
+    @Test
     void theTimeLimitsOfEveryLevelAreListed() {
         assertThat(controller.timeLimits()).containsOnlyKeys("junior", "mid", "senior")
-                .containsEntry("senior", new SectionSeconds(10 * 60, 15 * 60, 5 * 60));
+                .containsEntry("senior", new SectionSeconds(10 * 60, 15 * 60, 15 * 60));
     }
 
     @Test
     void theCodingGuidanceAsksForAProblemThatFitsTheCodingTime() {
         for (Seniority level : Seniority.values()) {
             assertThat(level.guidance())
-                    .contains("problem for about " + level.codingTime().toMinutes() + " minutes")
+                    .contains("problems, each for about " + level.codingTime().toMinutes() + " minutes")
                     .doesNotContain("%d");
         }
     }
@@ -264,7 +288,7 @@ class AssessmentControllerTest {
         SubmissionResult result = finish();
 
         assertThat(result.focusLoss()).isEqualTo(new FocusLoss(1, 30));
-        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), any(), any(), any(),
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), anyList(), any(),
                 eq(new FocusLoss(1, 30)));
         assertThat(session.getAttribute("assessmentFocus")).isNull();
     }

@@ -10,6 +10,9 @@ public record LearningOverview(
         long assessmentCount,
         long questionCount,
         long correctCount,
+        // The average points out of 100 over the graded assessments (see AssessmentPoints); null if none is graded.
+        Integer averagePoints,
+        long gradedCount,
         String summary,
         List<TopicSummary> topics
 ) {

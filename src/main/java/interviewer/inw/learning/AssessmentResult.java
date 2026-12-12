@@ -39,14 +39,17 @@ public class AssessmentResult {
 
     private Integer codingSeconds;
 
-    private Integer classicSeconds;
+    private Integer secondCodingSeconds;
 
     // How often and how long the candidate left the page (FocusLoss). Null for results saved before it was recorded.
     private Integer timesLeft;
 
     private Integer secondsAway;
 
-    /** The answer to the classic question. It is not scored. Null for results saved before it was stored here. */
+    /**
+     * Only in results from before 2026-12-13, when the last section was an unscored classic question; the
+     * assessment now ends with a second coding question instead.
+     */
     @Column(columnDefinition = "TEXT")
     private String classicAnswer;
 
@@ -54,7 +57,7 @@ public class AssessmentResult {
     @OrderBy("questionNumber")
     private List<QuestionAttempt> attempts = new ArrayList<>();
 
-    /** The coding answer, graded in the background after submitting (older results also have a classic one). */
+    /** The coding answers, graded in the background after submitting (older results have one coding answer). */
     @OneToMany(mappedBy = "result", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<AnswerEvaluation> evaluations = new ArrayList<>();
 
@@ -104,13 +107,13 @@ public class AssessmentResult {
     }
 
     public SectionSeconds getTimeUsed() {
-        return new SectionSeconds(multipleChoiceSeconds, codingSeconds, classicSeconds);
+        return new SectionSeconds(multipleChoiceSeconds, codingSeconds, secondCodingSeconds);
     }
 
     public void setTimeUsed(SectionSeconds timeUsed) {
         this.multipleChoiceSeconds = timeUsed.multipleChoice();
         this.codingSeconds = timeUsed.coding();
-        this.classicSeconds = timeUsed.classic();
+        this.secondCodingSeconds = timeUsed.secondCoding();
     }
 
     public List<QuestionAttempt> getAttempts() {
@@ -131,9 +134,6 @@ public class AssessmentResult {
         return classicAnswer;
     }
 
-    public void setClassicAnswer(String classicAnswer) {
-        this.classicAnswer = classicAnswer;
-    }
 
     public List<AnswerEvaluation> getEvaluations() {
         return evaluations;

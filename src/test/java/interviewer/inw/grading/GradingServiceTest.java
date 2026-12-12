@@ -1,6 +1,7 @@
 package interviewer.inw.grading;
 
 import interviewer.inw.assessment.GeneratedAssessment.CodingQuestion;
+import interviewer.inw.assessment.GeneratedAssessment.Example;
 import interviewer.inw.assessment.GeneratedAssessment.TestCase;
 import interviewer.inw.learning.AnswerEvaluation;
 import interviewer.inw.learning.AnswerType;
@@ -18,17 +19,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 class GradingServiceTest {
 
     private static final String STARTER = """
-            import java.util.Scanner;
-
-            public class Main {
-                static int solve(int a, int b) {
+            class Solution {
+                public int sum(int a, int b) {
                     // TODO
                     return 0;
                 }
-
+            }
+            """;
+    private static final String HARNESS = """
+            public class Main {
                 public static void main(String[] args) {
-                    Scanner in = new Scanner(System.in);
-                    System.out.println(solve(in.nextInt(), in.nextInt()));
+                    int a = Judge.readInt();
+                    int b = Judge.readInt();
+                    Judge.print(new Solution().sum(a, b));
                 }
             }
             """;
@@ -37,7 +40,7 @@ class GradingServiceTest {
     private static final String BROKEN = STARTER.replace("return 0;", "return a + c;");
 
     private static final List<TestCase> TESTS = List.of(
-            new TestCase("1 2", "3"), new TestCase("5 5", "10"), new TestCase("-4 4", "0"));
+            new TestCase("1\n2", "3"), new TestCase("5\n5", "10"), new TestCase("-4\n4", "0"));
 
     private final FakeLlm llm = new FakeLlm();
     private final GradingService service = new GradingService(llm, new CodeRunner(), null, null);
@@ -54,7 +57,8 @@ class GradingServiceTest {
         assertThat(evaluation.getQualityScore()).isEqualTo(8);
         assertThat(evaluation.getScore()).isEqualTo(80 + 16);
         assertThat(evaluation.getFeedback()).isEqualTo("Clean and correct.");
-        assertThat(llm.lastPrompt()).contains("3 of 3 tests passed.");
+        assertThat(llm.lastPrompt()).contains("3 of 3 tests passed.")
+                .contains("LeetCode-style problem (Easy): Sum").contains("Input:\n1\n2\nOutput: 3");
     }
 
     @Test
@@ -68,7 +72,7 @@ class GradingServiceTest {
         assertThat(evaluation.getScore()).isEqualTo(6);
         assertThat(llm.lastPrompt()).contains("0 of 3 tests passed. 3 printed a wrong answer.");
         // The hidden inputs never go into the prompt (and so never into the feedback).
-        assertThat(llm.lastPrompt()).doesNotContain("-4 4");
+        assertThat(llm.lastPrompt()).doesNotContain("-4\n4");
     }
 
     @Test
@@ -123,8 +127,8 @@ class GradingServiceTest {
 
     private AnswerEvaluation grade(String code, List<TestCase> tests) {
         AnswerEvaluation evaluation = new AnswerEvaluation(AnswerType.CODING, code);
-        service.gradeCoding(evaluation, new CodingQuestion("Sum", "You build a calculator.", "Print a + b.", "1 2", "3",
-                "|a|, |b| <= 100", STARTER, CORRECT, tests));
+        service.gradeCoding(evaluation, new CodingQuestion("Sum", "Easy", "Return a + b.", List.of("a", "b"),
+                List.of(new Example("1\n2", "3")), "|a|, |b| <= 100", STARTER, HARNESS, CORRECT, tests));
         return evaluation;
     }
 

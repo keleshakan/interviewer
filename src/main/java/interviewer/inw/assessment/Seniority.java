@@ -6,7 +6,7 @@ import java.util.Optional;
 
 public enum Seniority {
     JUNIOR("junior", "Junior", "0-2 years of experience. Focus on fundamentals, basic data structures and simple algorithms.",
-            10, 15, 5,
+            10, 15,
             """
             - Story questions: fundamentals applied to a small, concrete situation at work: choosing the right
               collection, basic exception handling, simple SQL and HTTP requests.
@@ -15,11 +15,11 @@ public enum Seniority {
               concept. Readable, no tricks beyond the planned theme.
             - Concept questions: short and direct, on fundamentals: String and collection behaviour, exceptions,
               HTTP methods and status codes, simple SQL.
-            - Coding: a straightforward problem for about %d minutes, framed as a small task from a real project.
-            - Classic: about fundamentals; a few clear sentences in the candidate's own words should be enough.
+            - Coding: two Easy LeetCode-style problems, each for about %d minutes: one loop, a hash map or a simple
+              technique; constraints up to 10^4, so a clear O(n) or O(n log n) solution is enough.
             """),
     MID("mid", "Mid-Level", "2-5 years of experience. Focus on problem solving, clean code and REST APIs.",
-            10, 15, 5,
+            10, 15,
             """
             - Story questions: apply knowledge to a realistic production situation: finding the cause of a described
               bug, choosing between two designs, spotting a code smell, SQL query and index behaviour, basic thread
@@ -29,12 +29,11 @@ public enum Seniority {
               read, not just recognising a keyword.
             - Concept questions: direct questions on common pitfalls and APIs: equals and hashCode, streams,
               generics, REST API design (status codes, idempotency, validation), transactions, indexes.
-            - Coding: a problem for about %d minutes that needs a sensible data structure, framed as a real feature
-              with business context.
-            - Classic: a question where a good answer weighs two reasonable approaches or points of view.
+            - Coding: two Medium LeetCode-style problems, each for about %d minutes, that need the right data
+              structure or a standard technique; constraints up to 10^5, so an O(n^2) solution is too slow.
             """),
     SENIOR("senior", "Senior", "5+ years of experience. Focus on complex algorithms, system design, concurrency and optimization.",
-            10, 15, 5,
+            10, 15,
             """
             - Multiple choice: hard questions that challenge a developer with 5+ years of experience. Use topics such as
               subtle concurrency bugs (visibility, race conditions, deadlocks, CompletableFuture and thread pool pitfalls),
@@ -55,10 +54,8 @@ public enum Seniority {
               developer would expect.
             - Concept questions: hard and direct, testing deep knowledge rather than trivia: the Java Memory Model
               and happens-before, garbage collection, isolation levels, proxy behaviour.
-            - Coding: a demanding problem for about %d minutes that needs an efficient algorithm and careful edge-case
-              handling, framed as a real production feature, with input size limits that rule out a naive solution.
-            - Classic: a demanding question where a strong answer discusses trade-offs, failure modes and
-              experience from real projects (for architecture: scale, consistency, cost and the team).
+            - Coding: two hard Medium LeetCode-style problems, each for about %d minutes, that need an efficient
+              algorithm and careful edge-case handling; constraints up to 10^5 or more rule out a naive solution.
             """);
 
     private final String value;
@@ -66,24 +63,21 @@ public enum Seniority {
     private final String description;
     private final Duration multipleChoiceTime;
     private final Duration codingTime;
-    private final Duration classicTime;
     private final String guidance;
 
     /**
      * @param multipleChoiceMinutes time for all multiple-choice questions together
-     * @param codingMinutes         time for the coding question; also written into the guidance, so the LLM sizes
-     *                              the problem for the time the candidate actually gets
-     * @param classicMinutes        time for the classic question
+     * @param codingMinutes         time for each coding question; also written into the guidance, so the LLM sizes
+     *                              the problems for the time the candidate actually gets
      * @param guidance              difficulty instructions; its {@code %d} is replaced by {@code codingMinutes}
      */
     Seniority(String value, String label, String description, int multipleChoiceMinutes, int codingMinutes,
-              int classicMinutes, String guidance) {
+              String guidance) {
         this.value = value;
         this.label = label;
         this.description = description;
         this.multipleChoiceTime = Duration.ofMinutes(multipleChoiceMinutes);
         this.codingTime = Duration.ofMinutes(codingMinutes);
-        this.classicTime = Duration.ofMinutes(classicMinutes);
         this.guidance = guidance.formatted(codingMinutes);
     }
 
@@ -108,14 +102,9 @@ public enum Seniority {
         return multipleChoiceTime;
     }
 
-    /** Time limit for the coding question. */
+    /** Time limit for each coding question. */
     public Duration codingTime() {
         return codingTime;
-    }
-
-    /** Time limit for the classic question. */
-    public Duration classicTime() {
-        return classicTime;
     }
 
     /** Level-specific difficulty instructions for the LLM prompt. */

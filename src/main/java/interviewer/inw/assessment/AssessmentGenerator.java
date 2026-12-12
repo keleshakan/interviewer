@@ -1,12 +1,14 @@
 package interviewer.inw.assessment;
 
 import interviewer.inw.grading.CodeRunner;
+import interviewer.inw.grading.JudgeProgram;
 import interviewer.inw.llm.LlmClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -51,7 +53,7 @@ public class AssessmentGenerator {
 
                 Difficulty for this level:
                 %s
-                It must contain 10 multiple-choice questions in three groups, then a coding and a classic question.
+                It must contain 10 multiple-choice questions in three groups, then %d coding questions.
                 Each multiple-choice question is on the topic the plan below gives it.
                 1. storyQuestions: exactly %d questions that start with a story (see Storytelling below).
                    The question asks something that can only be answered by reasoning about its story.
@@ -81,45 +83,50 @@ public class AssessmentGenerator {
                 printed, which status code is returned) over matters of taste.
                 The explanation must justify correctAnswer for this same question and must not mention
                 letters or positions, because the answers are shuffled before they are shown.
-                4. codingQuestion: one coding problem that comes out of its story. The solution is a Java program
-                   that reads its input from standard input and prints the answer to standard output.
-                   After the story, the description states the precise task and the exact input format
-                   (what each line contains) and output format.
-                   exampleInput and exampleOutput are exactly what the program reads and prints.
-                   starterCode is a complete program: public class Main with the needed imports, a main method that
-                   already reads and parses the input, calls a static solve method and prints its result, and
-                   the solve method containing only a TODO comment and a placeholder return value, so the starter
-                   code compiles. The candidate only implements solve.
-                   referenceSolution is the same program with solve fully and correctly implemented; main is unchanged.
-                   testInputs are 6-8 different small inputs (at most 10 short lines each) in the same format as
-                   exampleInput, including edge cases such as the smallest input.
+                4. codingQuestions: exactly %d original LeetCode-style problems, each of the difficulty and pattern
+                   the plan gives it, so the two problems need different techniques. Do not reuse a well-known
+                   problem (such as Two Sum or Valid Parentheses) and do not tell a story: state the task directly,
+                   as LeetCode does. The candidate implements one public method of class Solution that takes the
+                   parameters and returns the answer; the problem has no input reading or printing.
+                   parameterNames are the method's parameter names in order. Every input (examples and testInputs)
+                   has exactly one line per parameter, in LeetCode notation: an int as 9, a String as "abc", an int[]
+                   as [2,7,11,15], a String[] as ["a","b"], an int[][] as [[1,2],[3,4]], a char[][] as
+                   [["1","0"],["0","1"]]. Outputs use the same notation. Use only these parameter types and long,
+                   boolean, double and List<Integer>.
+                   starterCode is class Solution with the method's signature and a body with only a TODO comment and
+                   a placeholder return value, so it compiles.
+                   referenceSolution is the same class with the method fully and correctly implemented, efficient
+                   enough for the constraints.
+                   harness is public class Main: its main method reads each parameter in order with the Judge helper,
+                   calls new Solution() and the method, and prints the returned value with Judge.print. Judge is
+                   provided by the server and needs no import:
+                   %s
+                   examples are 2-3 small inputs with their outputs. constraints list the limits of every parameter,
+                   one per line, such as 1 <= nums.length <= 10^4.
+                   testInputs are 6-8 different small inputs (at most 10 short lines each) in the same format,
+                   including edge cases such as the smallest input.
                    Inputs only: the expected outputs are computed by running referenceSolution.
-                5. classicQuestion: one open-ended question answered in prose, of the kind and on the subject the
-                   plan gives it. Only a scenario question starts with a story; every other kind asks its question
-                   directly in 1-3 sentences. An opinion question asks for the candidate's own reasoned view and
-                   has no single right answer.
-
-                Storytelling: the story questions, the coding question and a scenario classic question start with a
-                scenario, a story addressed to the candidate as "you", in three paragraphs: the setting, what
-                happened, and the details to work with. Use the setting, role and opening the plan gives each story,
-                and never begin a story with "You are". Make it vivid and concrete: named colleagues, service names,
-                real numbers, times and error messages. Never reuse a company name, a colleague's name or a sentence
-                in another story. The story holds everything needed to answer but never gives the answer away.
-                The question comes after the story and is short.
+                Storytelling: the story questions start with a scenario, a story addressed to the candidate as "you",
+                in three paragraphs: the setting, what happened, and the details to work with. Use the setting, role
+                and opening the plan gives each story, and never begin a story with "You are". Make it vivid and
+                concrete: named colleagues, service names, real numbers, times and error messages. Never reuse a
+                company name, a colleague's name or a sentence in another story. The story holds everything needed
+                to answer but never gives the answer away. The question comes after the story and is short.
 
                 Plan (follow it exactly; it keeps the questions varied):
                 %s""".formatted(seniority.label(), seniority.description(), seniority.guidance(),
-                AssessmentSchema.STORY_QUESTIONS, AssessmentSchema.CODE_QUESTIONS, AssessmentSchema.CONCEPT_QUESTIONS,
-                plan.describe());
+                AssessmentSchema.CODING_QUESTIONS, AssessmentSchema.STORY_QUESTIONS, AssessmentSchema.CODE_QUESTIONS,
+                AssessmentSchema.CONCEPT_QUESTIONS, AssessmentSchema.CODING_QUESTIONS,
+                JudgeProgram.describe().indent(3).strip(), plan.describe());
         log.debug("Question plan:\n{}", plan.describe());
 
         // Low temperature: factual accuracy matters more than variety here (the plan provides the variety).
-        // A full assessment is about 2,500-3,500 tokens. The limit leaves room for that but stops a model that is
-        // stuck repeating itself after a few minutes. Prompt plus limit must fit the context length set in
-        // LM Studio (8192 or more).
+        // A full assessment (10 multiple-choice and 2 coding questions) is about 3,500-4,500 tokens. The limit
+        // leaves room for that but stops a model that is stuck repeating itself after a few minutes. Prompt plus
+        // limit must fit the context length set in LM Studio (8192 or more).
         LlmAssessment output = llmClient.chat(
                 new LlmClient.Prompt(SYSTEM_PROMPT, userPrompt, "assessment",
-                        AssessmentSchema.schema(plan.classicQuestion().kind()), MAX_ANSWER_TOKENS, 0.3),
+                        AssessmentSchema.schema(), MAX_ANSWER_TOKENS, 0.3),
                 LlmAssessment.class);
         validate(output);
         List<LlmMultipleChoice> questions =
@@ -127,8 +134,11 @@ public class AssessmentGenerator {
         if (!questions.stream().allMatch(AssessmentGenerator::isValid)) {
             throw new AssessmentGenerationException("The model returned a malformed question. Please try again.");
         }
-        return new GeneratedAssessment(shuffleOptions(questions), toCodingQuestion(output.codingQuestion()),
-                toClassicQuestion(plan.classicQuestion().kind(), output.classicQuestion()));
+        List<GeneratedAssessment.CodingQuestion> coding = new ArrayList<>();
+        for (int i = 0; i < AssessmentSchema.CODING_QUESTIONS; i++) {
+            coding.add(toCodingQuestion(output.codingQuestions().get(i), plan.codingQuestions().get(i).difficulty()));
+        }
+        return new GeneratedAssessment(shuffleOptions(questions), List.copyOf(coding));
     }
 
     // The schema should already guarantee this; checked anyway in case the server ignores response_format.
@@ -136,8 +146,8 @@ public class AssessmentGenerator {
         if (!hasSize(output.storyQuestions(), AssessmentSchema.STORY_QUESTIONS)
                 || !hasSize(output.codeQuestions(), AssessmentSchema.CODE_QUESTIONS)
                 || !hasSize(output.conceptQuestions(), AssessmentSchema.CONCEPT_QUESTIONS)
-                || output.codingQuestion() == null || output.classicQuestion() == null
-                || output.classicQuestion().question() == null || output.classicQuestion().question().isBlank()) {
+                || !hasSize(output.codingQuestions(), AssessmentSchema.CODING_QUESTIONS)
+                || output.codingQuestions().stream().anyMatch(q -> q == null)) {
             throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
         }
         // A "What does this code print?" question without its code cannot be answered.
@@ -145,13 +155,6 @@ public class AssessmentGenerator {
             throw new AssessmentGenerationException("The model returned a code question without its code. "
                     + "Please try again.");
         }
-    }
-
-    /** The story is kept only for a scenario question, even if the model wrote one for another kind. */
-    static GeneratedAssessment.ClassicQuestion toClassicQuestion(ClassicKind kind, LlmClassicQuestion q) {
-        String scenario = kind.hasStory() ? LlmStory.text(q.scenario()) : null;
-        return new GeneratedAssessment.ClassicQuestion(kind, scenario == null || scenario.isBlank() ? null : scenario,
-                q.question().strip());
     }
 
     private static boolean hasSize(List<?> list, int size) {
@@ -226,15 +229,21 @@ public class AssessmentGenerator {
     }
 
     /**
-     * Builds the hidden tests by running the reference solution on every input: its output is the expected output,
-     * which is more reliable than outputs the model works out in its head. Inputs the reference fails on are dropped.
+     * Builds the hidden tests by running the reference solution (with its harness) on every input: its output is the
+     * expected output, which is more reliable than outputs the model works out in its head. Inputs the reference
+     * fails on are dropped. The example outputs are corrected the same way.
      */
-    GeneratedAssessment.CodingQuestion toCodingQuestion(LlmCodingQuestion q) {
-        boolean hasExample = q.exampleInput() != null && !q.exampleInput().isBlank();
-        List<String> inputs = distinctInputs(hasExample ? q.exampleInput() : null, q.testInputs());
-        List<CodeRunner.RunResult> runs = runReference(q.referenceSolution(), inputs);
+    GeneratedAssessment.CodingQuestion toCodingQuestion(LlmCodingQuestion q, String difficulty) {
+        String reference = cleanCode(q.referenceSolution());
+        String harness = cleanCode(q.harness());
+        List<LlmExample> modelExamples = q.examples() == null ? List.of() : q.examples().stream()
+                .filter(e -> e != null && e.input() != null && !e.input().isBlank())
+                .toList();
+        List<String> inputs = distinctInputs(modelExamples.stream().map(LlmExample::input).toList(), q.testInputs());
+        List<CodeRunner.RunResult> runs = runReference(reference, harness, inputs);
 
-        String exampleOutput = q.exampleOutput();
+        // The reference's output for each input it ran correctly, by normalized input.
+        Map<String, String> outputs = new LinkedHashMap<>();
         List<GeneratedAssessment.TestCase> built = new ArrayList<>();
         for (int i = 0; i < runs.size(); i++) {
             CodeRunner.RunResult run = runs.get(i);
@@ -243,11 +252,24 @@ public class AssessmentGenerator {
                 continue;
             }
             built.add(new GeneratedAssessment.TestCase(inputs.get(i), output));
-            // Keep the statement consistent with the tests (index 0 is the example input).
-            if (i == 0 && hasExample && !output.equals(CodeRunner.normalizeOutput(exampleOutput))) {
-                log.info("Example output corrected from the reference solution");
-                exampleOutput = output;
+            outputs.put(CodeRunner.normalizeOutput(inputs.get(i)), output);
+        }
+
+        List<GeneratedAssessment.Example> examples = new ArrayList<>();
+        for (LlmExample example : modelExamples) {
+            String output = outputs.get(CodeRunner.normalizeOutput(example.input()));
+            if (output == null) {
+                continue;
             }
+            if (!output.equals(CodeRunner.normalizeOutput(example.output()))) {
+                log.info("Example output corrected from the reference solution");
+            }
+            examples.add(new GeneratedAssessment.Example(example.input().strip(), output));
+        }
+        if (examples.isEmpty()) {
+            // Nothing could be checked: show the model's examples rather than none.
+            modelExamples.forEach(e -> examples.add(new GeneratedAssessment.Example(e.input().strip(),
+                    e.output() == null ? "" : e.output().strip())));
         }
 
         // All-identical outputs (e.g. always 0) would let a placeholder solution pass every test.
@@ -259,22 +281,24 @@ public class AssessmentGenerator {
             log.warn("Only {} usable tests ({} distinct outputs) from {} inputs: the coding answer is graded "
                     + "by AI review only", built.size(), distinctOutputs, inputs.size());
         }
-        return new GeneratedAssessment.CodingQuestion(q.title(), LlmStory.text(q.scenario()), q.description(),
-                q.exampleInput(), exampleOutput, q.constraints(), q.starterCode(), q.referenceSolution(), tests);
+        List<String> parameterNames = q.parameterNames() == null ? List.of()
+                : q.parameterNames().stream().filter(n -> n != null && !n.isBlank()).map(String::strip).toList();
+        return new GeneratedAssessment.CodingQuestion(q.title(), difficulty, q.description(), parameterNames,
+                List.copyOf(examples), q.constraints(), cleanCode(q.starterCode()), harness, reference, tests);
     }
 
     /** The reference solution's result for each input, or an empty list (logged) when it cannot be run. */
-    private List<CodeRunner.RunResult> runReference(String referenceSolution, List<String> inputs) {
+    private List<CodeRunner.RunResult> runReference(String reference, String harness, List<String> inputs) {
         if (!codeRunner.isAvailable()) {
             log.warn("No Java compiler (the app runs on a JRE): the coding answer is graded by AI review only");
             return List.of();
         }
-        if (referenceSolution == null || referenceSolution.isBlank()) {
-            log.warn("The model wrote no reference solution: the coding answer is graded by AI review only");
+        if (reference == null || harness == null) {
+            log.warn("The model wrote no reference solution or harness: the coding answer is graded by AI review only");
             return List.of();
         }
         try {
-            CodeRunner.Execution execution = codeRunner.execute(referenceSolution, inputs);
+            CodeRunner.Execution execution = codeRunner.execute(JudgeProgram.assemble(reference, harness), inputs);
             if (execution.compiled()) {
                 return execution.runs();
             }
@@ -286,16 +310,16 @@ public class AssessmentGenerator {
         return List.of();
     }
 
-    /** The example first (when given), then the test inputs, without duplicates. */
-    private static List<String> distinctInputs(String exampleInput, List<String> testInputs) {
+    /** The examples first, then the test inputs, without duplicates. */
+    private static List<String> distinctInputs(List<String> exampleInputs, List<String> testInputs) {
         Map<String, String> byNormalized = new LinkedHashMap<>();
-        if (exampleInput != null) {
-            byNormalized.put(CodeRunner.normalizeOutput(exampleInput), exampleInput);
-        }
-        if (testInputs != null) {
-            for (String input : testInputs) {
+        for (List<String> group : Arrays.asList(exampleInputs, testInputs)) {
+            if (group == null) {
+                continue;
+            }
+            for (String input : group) {
                 if (input != null && !input.isBlank()) {
-                    byNormalized.putIfAbsent(CodeRunner.normalizeOutput(input), input);
+                    byNormalized.putIfAbsent(CodeRunner.normalizeOutput(input), input.strip());
                 }
             }
         }
@@ -320,8 +344,7 @@ public class AssessmentGenerator {
             List<LlmStoryQuestion> storyQuestions,
             List<LlmCodeQuestion> codeQuestions,
             List<LlmConceptQuestion> conceptQuestions,
-            LlmCodingQuestion codingQuestion,
-            LlmClassicQuestion classicQuestion
+            List<LlmCodingQuestion> codingQuestions
     ) {
     }
 
@@ -377,15 +400,18 @@ public class AssessmentGenerator {
 
     record LlmCodingQuestion(
             String title,
-            LlmStory scenario,
             String description,
-            String exampleInput,
-            String exampleOutput,
+            List<String> parameterNames,
+            List<LlmExample> examples,
             String constraints,
             String starterCode,
             String referenceSolution,
+            String harness,
             List<String> testInputs
     ) {
+    }
+
+    record LlmExample(String input, String output) {
     }
 
     /** A multiple-choice question from any group; {@code scenario} (the joined story) and {@code code} may be null. */
@@ -397,13 +423,6 @@ public class AssessmentGenerator {
             String correctAnswer,
             List<String> wrongAnswers,
             String explanation
-    ) {
-    }
-
-    /** {@code scenario} is only in the schema for a scenario question (see {@link AssessmentSchema#schema}). */
-    record LlmClassicQuestion(
-            LlmStory scenario,
-            String question
     ) {
     }
 }

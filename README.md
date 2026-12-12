@@ -7,8 +7,10 @@ An AI-powered technical assessment platform for Java developers. It generates a 
 - **Three levels:** Junior, Mid-Level and Senior, each with its own difficulty.
 - **Each assessment has:**
   - 10 multiple-choice questions: story questions, code-snippet questions and concept questions;
-  - 1 coding question;
-  - 1 open-ended classic question, which is not scored: a scenario, architecture, Java or opinion question, chosen at random.
+  - 2 LeetCode-style coding questions (Easy, Medium or Medium-hard by level), each built on a different algorithm
+    pattern: you implement one method of `class Solution`.
+- **40 minutes:** 10 for the multiple-choice questions and 15 for each coding question.
+- **Points out of 100:** 4 per correct multiple-choice question (40) and up to 30 per coding question.
 - **Automatic grading:** coding answers are run against hidden tests and reviewed by the AI.
 - **Learn from Mistakes:** results grouped by topic, weakest topic first.
 

@@ -62,29 +62,19 @@ final class AssessmentSchema {
     private static final Map<String, Object> EXPLANATION =
             text("Why correctAnswer is right for this question; never mention letters or positions");
 
-    /** A scenario classic question starts with a story; it is not scored, so it has no expected answer. */
-    private static final Map<String, Object> CLASSIC_WITH_STORY = object(props(
-            "scenario", story(SETTING,
-                    "Paragraph 2: the decision or problem the team faces now and how it came up",
-                    "Paragraph 3: the competing constraints and opinions: scale, deadlines, budget, "
-                            + "what colleagues proposed"),
-            "question", text("Open-ended question about the story, answered in prose")));
-    /** Every other kind of classic question is asked directly. */
-    private static final Map<String, Object> CLASSIC_DIRECT = object(props(
-            "question", text("The open-ended question, asked directly in 1-3 sentences without a story")));
+    /** The number of LeetCode-style coding questions; each has its own timed section. */
+    static final int CODING_QUESTIONS = 2;
 
-    private static final Map<String, Object> WITH_CLASSIC_STORY = build(CLASSIC_WITH_STORY);
-    private static final Map<String, Object> WITH_DIRECT_CLASSIC = build(CLASSIC_DIRECT);
+    private static final Map<String, Object> SCHEMA = build();
 
     private AssessmentSchema() {
     }
 
-    /** The schema for an assessment whose classic question is of this kind. */
-    static Map<String, Object> schema(ClassicKind classicKind) {
-        return classicKind.hasStory() ? WITH_CLASSIC_STORY : WITH_DIRECT_CLASSIC;
+    static Map<String, Object> schema() {
+        return SCHEMA;
     }
 
-    private static Map<String, Object> build(Map<String, Object> classicQuestion) {
+    private static Map<String, Object> build() {
         return object(props(
             "storyQuestions", array(object(props(
                     "topic", oneOf(TOPICS, "The topic this question tests"),
@@ -120,24 +110,26 @@ final class AssessmentSchema {
                     "wrongAnswers", WRONG_ANSWERS,
                     "explanation", EXPLANATION
             )), CONCEPT_QUESTIONS),
-            "codingQuestion", object(props(
+            "codingQuestions", array(object(props(
                     "title", shortText("Problem title"),
-                    "scenario", story(SETTING,
-                            "Paragraph 2: the feature or task you were asked to build, who needs it and why",
-                            "Paragraph 3: real-world details that shape the solution: data volume, performance "
-                                    + "expectations, tricky cases users reported"),
-                    "description", text("The precise task, including the exact input and output format"),
-                    "exampleInput", shortText("Example input, exactly as the program reads it from standard input"),
-                    "exampleOutput", shortText("Exactly what the program prints for the example input"),
-                    "constraints", text("Input size limits and other constraints"),
-                    "starterCode", code("Complete Java program: public class Main whose main method reads the "
-                            + "input, calls an unimplemented static solve method and prints the result", 0),
-                    // Written after the starter code, so the model only has to fill in solve. Never shown.
-                    "referenceSolution", code("The starter code with solve correctly implemented; main unchanged", 0),
-                    "testInputs", array(shortText("A small test input (at most 10 short lines) in the same format "
-                            + "as exampleInput"), 6, 8)
-            )),
-            "classicQuestion", classicQuestion
+                    "description", text("The LeetCode-style problem statement: what the method receives and what it "
+                            + "returns, without a story and without any input or output format"),
+                    "parameterNames", array(shortText("A parameter name of the method, in order"), 1, 4),
+                    "examples", array(object(props(
+                            "input", shortText("One parameter per line, in LeetCode notation such as [2,7,11,15] "
+                                    + "or \"abc\""),
+                            "output", shortText("The returned value in LeetCode notation")
+                    )), 2, 3),
+                    "constraints", text("LeetCode-style constraints, one per line, such as 1 <= nums.length <= 10^4"),
+                    "starterCode", code("class Solution with the one public method, whose body is only a TODO "
+                            + "comment and a placeholder return value", 0),
+                    // Written after the starter code, so the model only has to fill in the method. Never shown.
+                    "referenceSolution", code("The same class Solution with the method correctly implemented", 0),
+                    "harness", code("public class Main whose main method reads every parameter with Judge, calls "
+                            + "new Solution() and prints the result with Judge.print", 0),
+                    "testInputs", array(shortText("A small test input in the same format as the example inputs: "
+                            + "one parameter per line"), 6, 8)
+            )), CODING_QUESTIONS)
         ));
     }
 

@@ -14,9 +14,9 @@ class TimeLimitsTest {
     void aScaleOfOneGivesTheProductionLimits() {
         TimeLimits limits = new TimeLimits(1.0);
 
-        // 30 minutes in total at every level.
+        // 40 minutes in total at every level: 10 for multiple choice and 15 for each coding question.
         for (Seniority level : Seniority.values()) {
-            assertThat(limits.limits(level)).isEqualTo(minutes(10, 15, 5));
+            assertThat(limits.limits(level)).isEqualTo(minutes(10, 15, 15));
         }
     }
 
@@ -24,13 +24,13 @@ class TimeLimitsTest {
     void aSmallerScaleRoundsToWholeMinutes() {
         TimeLimits limits = new TimeLimits(0.5);
 
-        // 10 -> 5, 15 -> 8 (7.5 rounded), 5 -> 3 (2.5 rounded).
-        assertThat(limits.limits(Seniority.MID)).isEqualTo(minutes(5, 8, 3));
+        // 10 -> 5, 15 -> 8 (7.5 rounded).
+        assertThat(limits.limits(Seniority.MID)).isEqualTo(minutes(5, 8, 8));
     }
 
     @Test
     void everySectionGetsAtLeastOneMinute() {
-        assertThat(new TimeLimits(0.001).limit(Seniority.JUNIOR, Section.CLASSIC)).isEqualTo(Duration.ofMinutes(1));
+        assertThat(new TimeLimits(0.001).limit(Seniority.JUNIOR, Section.SECOND_CODING)).isEqualTo(Duration.ofMinutes(1));
     }
 
     @Test
@@ -39,7 +39,7 @@ class TimeLimitsTest {
         assertThatThrownBy(() -> new TimeLimits(-1)).isInstanceOf(IllegalArgumentException.class);
     }
 
-    private static SectionSeconds minutes(int multipleChoice, int coding, int classic) {
-        return new SectionSeconds(multipleChoice * 60, coding * 60, classic * 60);
+    private static SectionSeconds minutes(int multipleChoice, int coding, int secondCoding) {
+        return new SectionSeconds(multipleChoice * 60, coding * 60, secondCoding * 60);
     }
 }

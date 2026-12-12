@@ -4,6 +4,7 @@ import interviewer.inw.assessment.GeneratedAssessment;
 import interviewer.inw.learning.AnswerEvaluation;
 import interviewer.inw.learning.AnswerEvaluationRepository;
 import interviewer.inw.learning.AnswerType;
+import interviewer.inw.learning.AssessmentPoints;
 import interviewer.inw.learning.AssessmentResultRepository;
 import interviewer.inw.learning.GradingStatus;
 import interviewer.inw.llm.LlmClient;
@@ -30,8 +31,7 @@ import static interviewer.inw.llm.JsonSchemas.props;
 import static interviewer.inw.llm.JsonSchemas.string;
 
 /**
- * Grades the coding answers of submitted assessments in the background. The classic question is not scored:
- * its answer is only saved (see {@code LearningService.record}).
+ * Grades the two coding answers of submitted assessments in the background, one after the other.
  */
 @Service
 public class GradingService {
@@ -91,10 +91,10 @@ public class GradingService {
     public Optional<EvaluationView> evaluation(Long resultId, String username) {
         return resultRepository.findById(resultId)
                 .filter(result -> result.getUser().getUsername().equals(username))
-                .map(result -> new EvaluationView(EvaluationView.Part.of(result.getEvaluations().stream()
-                        .filter(e -> e.getType() == AnswerType.CODING)
-                        .findFirst()
-                        .orElse(null))));
+                .map(result -> new EvaluationView(AssessmentPoints.CODING_TYPES.stream()
+                        .flatMap(type -> result.getEvaluations().stream().filter(e -> e.getType() == type).limit(1))
+                        .map(e -> EvaluationView.Part.of(result, e))
+                        .toList(), AssessmentPoints.total(result)));
     }
 
     @PreDestroy
@@ -105,12 +105,14 @@ public class GradingService {
 
     private void gradeAll(Long resultId, GeneratedAssessment assessment) {
         for (AnswerEvaluation evaluation : evaluationRepository.findByResult_Id(resultId)) {
-            // Older results also have a CLASSIC evaluation; classic answers are no longer graded.
-            if (evaluation.getStatus() != GradingStatus.PENDING || evaluation.getType() != AnswerType.CODING) {
+            // Older results also have a CLASSIC evaluation; classic answers are not graded.
+            int index = AssessmentPoints.CODING_TYPES.indexOf(evaluation.getType());
+            if (evaluation.getStatus() != GradingStatus.PENDING || index < 0
+                    || index >= assessment.codingQuestions().size()) {
                 continue;
             }
             try {
-                gradeCoding(evaluation, assessment.codingQuestion());
+                gradeCoding(evaluation, assessment.codingQuestions().get(index));
             } catch (RuntimeException e) {
                 log.warn("Grading the {} answer of result {} failed", evaluation.getType(), resultId, e);
                 evaluation.fail();
@@ -139,18 +141,17 @@ public class GradingService {
                   Judge how efficient the solution is for the constraints, how it handles edge cases,
                   and how readable it is.""".formatted(tests.report());
         String userPrompt = """
-                Problem: %s
+                LeetCode-style problem (%s): %s
                 %s
 
-                Example input:
-                %s
-                Expected output for that input:
+                Examples:
                 %s
 
                 Constraints:
                 %s
 
-                Candidate's Java solution:
+                The candidate implements only class Solution; reading the input and printing the result is done by
+                hidden code. Candidate's Java solution:
                 <code>
                 %s
                 </code>
@@ -158,8 +159,8 @@ public class GradingService {
                 %s
                 Write 2-4 sentences of feedback addressed to the candidate, then rate the code from 0 (does not solve
                 the problem) to 10 (correct, efficient and clean).
-                """.formatted(question.title(), question.description(), question.exampleInput(),
-                question.exampleOutput(), question.constraints(), truncate(code, MAX_CODE_CHARS), instructions);
+                """.formatted(question.difficulty(), question.title(), question.description(),
+                examplesText(question), question.constraints(), truncate(code, MAX_CODE_CHARS), instructions);
 
         CodeReview review;
         try {
@@ -187,13 +188,23 @@ public class GradingService {
                 passed, total, quality);
     }
 
+    /** The examples as "Input: ... Output: ..." lines for the review prompt. */
+    private static String examplesText(GeneratedAssessment.CodingQuestion question) {
+        List<GeneratedAssessment.Example> examples = Objects.requireNonNullElse(question.examples(), List.of());
+        StringBuilder text = new StringBuilder();
+        for (GeneratedAssessment.Example example : examples) {
+            text.append("Input:\n").append(example.input()).append("\nOutput: ").append(example.output()).append('\n');
+        }
+        return text.toString().strip();
+    }
+
     /** Runs the hidden tests; null when the question has none (the review then also judges correctness). */
     private TestOutcome runTests(String code, GeneratedAssessment.CodingQuestion question) {
         List<GeneratedAssessment.TestCase> tests = Objects.requireNonNullElse(question.testCases(), List.of());
         if (tests.isEmpty() || !codeRunner.isAvailable()) {
             return null;
         }
-        CodeRunner.Execution execution = codeRunner.execute(code,
+        CodeRunner.Execution execution = codeRunner.execute(JudgeProgram.assemble(code, question.harness()),
                 tests.stream().map(GeneratedAssessment.TestCase::input).toList());
         if (!execution.compiled()) {
             return new TestOutcome(0, tests.size(),

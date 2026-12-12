@@ -8,7 +8,7 @@ import java.util.Optional;
 public enum Section {
     MULTIPLE_CHOICE("mc"),
     CODING("coding"),
-    CLASSIC("classic");
+    SECOND_CODING("coding2");
 
     private final String value;
 
@@ -28,8 +28,7 @@ public enum Section {
     public Duration limit(Seniority level) {
         return switch (this) {
             case MULTIPLE_CHOICE -> level.multipleChoiceTime();
-            case CODING -> level.codingTime();
-            case CLASSIC -> level.classicTime();
+            case CODING, SECOND_CODING -> level.codingTime();
         };
     }
 

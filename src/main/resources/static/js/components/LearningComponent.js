@@ -44,8 +44,8 @@ const LearningComponent = {
                                 <span class="stat-label">Questions answered</span>
                             </div>
                             <div class="stat-item">
-                                <span class="stat-number">{{ accuracy }}%</span>
-                                <span class="stat-label">Overall accuracy</span>
+                                <span class="stat-number">{{ averageText }}<span class="points-max"> / 100</span></span>
+                                <span class="stat-label">Average points (graded assessments)</span>
                             </div>
                         </div>
 
@@ -106,8 +106,8 @@ const LearningComponent = {
         hasResults() {
             return !!this.overview && this.overview.assessmentCount > 0;
         },
-        accuracy() {
-            return Math.round(this.overview.correctCount / this.overview.questionCount * 100);
+        averageText() {
+            return this.overview.averagePoints != null ? this.overview.averagePoints : '–';
         }
     },
     methods: {

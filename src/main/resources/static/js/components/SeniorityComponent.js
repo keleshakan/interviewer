@@ -7,7 +7,7 @@ const SENIORITY_LEVELS = [
 // The time limits of every level come from the server: they depend on its assessment.time-scale setting.
 let timeLimitsRequest = null;
 
-/** Resolves to { junior: { multipleChoice, coding, classic }, ... } in seconds, or null if they can't be loaded. */
+/** Resolves to { junior: { multipleChoice, coding, secondCoding }, ... } in seconds, or null if they can't be loaded. */
 function loadTimeLimits() {
     if (!timeLimitsRequest) {
         timeLimitsRequest = fetch('/api/assessment/time-limits', { credentials: 'include' })
@@ -21,14 +21,14 @@ function loadTimeLimits() {
     return timeLimitsRequest;
 }
 
-/** A level's limits in whole minutes, plus their total; null while unknown. */
+/** A level's limits in whole minutes (coding: each coding question's), plus their total; null while unknown. */
 function limitMinutes(limits, level) {
     const seconds = limits && limits[level];
     if (!seconds) return null;
     const mc = Math.round(seconds.multipleChoice / 60);
     const coding = Math.round(seconds.coding / 60);
-    const classic = Math.round(seconds.classic / 60);
-    return { mc, coding, classic, total: mc + coding + classic };
+    const coding2 = Math.round(seconds.secondCoding / 60);
+    return { mc, coding, coding2, total: mc + coding + coding2 };
 }
 
 const SeniorityComponent = {
@@ -57,8 +57,7 @@ const SeniorityComponent = {
                             <p>{{ level.description }}</p>
                             <p v-if="minutes(level.value)" class="level-time">
                                 ⏱ {{ minutes(level.value).total }} min:
-                                {{ minutes(level.value).mc }} multiple choice, {{ minutes(level.value).coding }} coding,
-                                {{ minutes(level.value).classic }} classic
+                                {{ minutes(level.value).mc }} multiple choice, 2 × {{ minutes(level.value).coding }} coding
                             </p>
                         </div>
                     </div>
