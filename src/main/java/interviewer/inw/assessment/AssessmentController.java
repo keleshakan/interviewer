@@ -1,6 +1,7 @@
 package interviewer.inw.assessment;
 
 import interviewer.inw.grading.GradingService;
+import interviewer.inw.learning.FocusLoss;
 import interviewer.inw.learning.GradedQuestion;
 import interviewer.inw.learning.LearningService;
 import interviewer.inw.learning.SectionSeconds;
@@ -27,6 +28,11 @@ public class AssessmentController {
 
     // Answers stay server-side so the browser never receives the correct options before submitting.
     private static final String SESSION_KEY = "currentAssessment";
+    /**
+     * When the candidate left the page during the assessment. Kept apart from {@link StoredAssessment} so a focus
+     * report can never overwrite the section state written by a concurrent advance or submit.
+     */
+    private static final String FOCUS_KEY = "assessmentFocus";
 
     /**
      * How long after a section's deadline its answers are still accepted. The browser submits by itself at the
@@ -72,6 +78,7 @@ public class AssessmentController {
         Instant now = clock.instant();
         StoredAssessment stored = StoredAssessment.start(id, seniority, timeLimits.limits(seniority), assessment, now);
         session.setAttribute(SESSION_KEY, stored);
+        session.removeAttribute(FOCUS_KEY);
         return ResponseEntity.ok(AssessmentView.from(id, seniority, assessment, TimingView.of(stored, now)));
     }
 
@@ -88,6 +95,34 @@ public class AssessmentController {
             return problem;
         }
         return ResponseEntity.ok(TimingView.of(stored, clock.instant()));
+    }
+
+    /**
+     * The page reports each time the candidate leaves it (another tab, window or application) and comes back.
+     * The server counts the leaves and measures the time away with its own clock. Recorded only, never scored.
+     */
+    @PostMapping("/focus")
+    public ResponseEntity<?> focus(@RequestBody FocusRequest request, HttpSession session) {
+        StoredAssessment stored = (StoredAssessment) session.getAttribute(SESSION_KEY);
+        ResponseEntity<?> problem = checkActive(stored, request.assessmentId());
+        if (problem != null) {
+            return problem;
+        }
+        FocusLog log = focusLog(session, stored.id());
+        if (log == null) {
+            log = FocusLog.start(stored.id());
+        }
+        Instant now = clock.instant();
+        FocusLog updated = switch (String.valueOf(request.state())) {
+            case "left" -> log.left(now);
+            case "back" -> log.back(now);
+            default -> null;
+        };
+        if (updated == null) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Unknown focus state: " + request.state()));
+        }
+        session.setAttribute(FOCUS_KEY, updated);
+        return ResponseEntity.noContent().build();
     }
 
     /**
@@ -136,6 +171,8 @@ public class AssessmentController {
         boolean late = isLate(stored, now);
         String classicAnswer = late ? "" : request.classicAnswer();
         SectionSeconds timeUsed = stored.timeUsed().withClassic(secondsUsed(stored, now));
+        FocusLog log = focusLog(session, stored.id());
+        FocusLoss focusLoss = log == null ? FocusLoss.NONE : log.result(now);
         GeneratedAssessment assessment = stored.assessment();
 
         List<GeneratedAssessment.MultipleChoiceQuestion> questions = assessment.multipleChoiceQuestions();
@@ -155,12 +192,13 @@ public class AssessmentController {
 
         // Saved before clearing the session, so a failed save can be retried by submitting again.
         Long resultId = learningService.record(principal.getName(), stored.level(), graded,
-                stored.codingAnswer(), classicAnswer, timeUsed);
+                stored.codingAnswer(), classicAnswer, timeUsed, focusLoss);
         session.removeAttribute(SESSION_KEY);
+        session.removeAttribute(FOCUS_KEY);
         // Runs after the result is committed; the page polls GET /api/assessment/results/{id}/evaluation.
         gradingService.gradeInBackground(resultId, assessment);
         return ResponseEntity.ok(new SubmissionResult(resultId, correct, questions.size(), results, timeUsed,
-                stored.limits(), late));
+                stored.limits(), late, focusLoss));
     }
 
     @ExceptionHandler(LlmException.class)
@@ -179,6 +217,12 @@ public class AssessmentController {
                     + "or in another tab). Please start a new assessment.");
         }
         return null;
+    }
+
+    /** The focus log of the assessment {@code assessmentId}, or null if there is none yet. */
+    private static FocusLog focusLog(HttpSession session, String assessmentId) {
+        return session.getAttribute(FOCUS_KEY) instanceof FocusLog log && log.assessmentId().equals(assessmentId)
+                ? log : null;
     }
 
     private static ResponseEntity<?> conflict(String message) {
@@ -245,6 +289,38 @@ public class AssessmentController {
     }
 
     /**
+     * When the candidate left the assessment page.
+     *
+     * @param awaySince when the current absence started; null while the candidate is on the page
+     */
+    record FocusLog(String assessmentId, int timesLeft, int secondsAway, Instant awaySince) implements Serializable {
+
+        static FocusLog start(String assessmentId) {
+            return new FocusLog(assessmentId, 0, 0, null);
+        }
+
+        /** The page lost the focus. A repeated report while already away counts once. */
+        FocusLog left(Instant now) {
+            return awaySince != null ? this : new FocusLog(assessmentId, timesLeft + 1, secondsAway, now);
+        }
+
+        /** The candidate is back. Without an open absence there is nothing to add. */
+        FocusLog back(Instant now) {
+            return awaySince == null ? this
+                    : new FocusLog(assessmentId, timesLeft, secondsAway + secondsSince(now), null);
+        }
+
+        /** The totals; an absence still open at submitting counts until {@code now}. */
+        FocusLoss result(Instant now) {
+            return new FocusLoss(timesLeft, back(now).secondsAway());
+        }
+
+        private int secondsSince(Instant now) {
+            return (int) Math.max(0, Duration.between(awaySince, now).toSeconds());
+        }
+    }
+
+    /**
      * The clock of the current section.
      *
      * @param deadline  when the section ends, in epoch milliseconds (server time)
@@ -274,13 +350,20 @@ public class AssessmentController {
     public record SubmissionRequest(String assessmentId, String classicAnswer) {
     }
 
+    /** @param state "left" or "back" */
+    public record FocusRequest(String assessmentId, String state) {
+    }
+
     public record QuestionResult(Integer yourAnswer, int correctOptionIndex, boolean correct, String explanation) {
     }
 
-    /** @param late the classic answer arrived after its time was over and was not counted */
+    /**
+     * @param late      the classic answer arrived after its time was over and was not counted
+     * @param focusLoss how often and how long the candidate left the page
+     */
     public record SubmissionResult(Long resultId, int correctCount, int totalCount,
                                    List<QuestionResult> multipleChoiceResults, SectionSeconds timeUsed,
-                                   SectionSeconds limits, boolean late) {
+                                   SectionSeconds limits, boolean late, FocusLoss focusLoss) {
     }
 
     public record AssessmentView(
@@ -298,12 +381,16 @@ public class AssessmentController {
                     .toList();
             return new AssessmentView(id, seniority.value(), seniority.label(), mc,
                     CodingQuestionView.from(a.codingQuestion()),
-                    new ClassicQuestionView(a.classicQuestion().scenario(), a.classicQuestion().question()), timing);
+                    ClassicQuestionView.from(a.classicQuestion()), timing);
         }
     }
 
-    /** The classic question without the expected key points. */
-    public record ClassicQuestionView(String scenario, String question) {
+    /** @param kind the kind's label, e.g. "Architecture"; {@code scenario} is null unless it is a scenario question */
+    public record ClassicQuestionView(String kind, String scenario, String question) {
+
+        static ClassicQuestionView from(GeneratedAssessment.ClassicQuestion q) {
+            return new ClassicQuestionView(q.kind().label(), q.scenario(), q.question());
+        }
     }
 
     public record MultipleChoiceView(String topic, String scenario, String code, String question,

@@ -4,10 +4,10 @@ import interviewer.inw.learning.AnswerEvaluation;
 import interviewer.inw.learning.GradingStatus;
 
 /**
- * What the candidate sees of the coding and classic grading. Never contains expected points or test cases.
- * A part is null for results saved before background grading existed.
+ * What the candidate sees of the coding grading. Never contains test cases.
+ * {@code coding} is null for results saved before background grading existed.
  */
-public record EvaluationView(Part coding, Part classic) {
+public record EvaluationView(Part coding) {
 
     public record Part(GradingStatus status, Integer score, String feedback,
                        Integer testsPassed, Integer testsTotal, Integer qualityScore) {

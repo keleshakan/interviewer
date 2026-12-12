@@ -70,10 +70,15 @@ public class AssessmentGenerator {
                 3. conceptQuestions: exactly %d short, direct questions without a story or code, each of its
                    planned kind:
                    concept check: "Which statement about ... is true?"
-                   best practice: the best way to do a common task
-                   compare options: when to choose one API or approach over another
+                   best practice: the correct way to do a common task in a stated situation
+                   compare options: which of two APIs or approaches fits a stated requirement, and why
                 In every group, correctAnswer is the single correct answer and wrongAnswers are 3 plausible
                 but definitely incorrect answers. Double-check that correctAnswer really is correct.
+                Exactly one answer must be correct beyond reasonable doubt; an expert must not be able to defend a
+                wrong answer. A best practice or compare options question states the concrete situation and
+                constraint that make only one answer right; never ask which option is "best", "most appropriate"
+                or "preferred" without them. Prefer questions about concrete behaviour (what happens, what is
+                printed, which status code is returned) over matters of taste.
                 The explanation must justify correctAnswer for this same question and must not mention
                 letters or positions, because the answers are shuffled before they are shown.
                 4. codingQuestion: one coding problem that comes out of its story. The solution is a Java program
@@ -89,10 +94,12 @@ public class AssessmentGenerator {
                    testInputs are 6-8 different small inputs (at most 10 short lines each) in the same format as
                    exampleInput, including edge cases such as the smallest input.
                    Inputs only: the expected outputs are computed by running referenceSolution.
-                5. classicQuestion: one open-ended question about its story, answered in prose,
-                   plus 3-5 key points a strong answer should cover.
+                5. classicQuestion: one open-ended question answered in prose, of the kind and on the subject the
+                   plan gives it. Only a scenario question starts with a story; every other kind asks its question
+                   directly in 1-3 sentences. An opinion question asks for the candidate's own reasoned view and
+                   has no single right answer.
 
-                Storytelling: the story questions, the coding question and the classic question start with a
+                Storytelling: the story questions, the coding question and a scenario classic question start with a
                 scenario, a story addressed to the candidate as "you", in three paragraphs: the setting, what
                 happened, and the details to work with. Use the setting, role and opening the plan gives each story,
                 and never begin a story with "You are". Make it vivid and concrete: named colleagues, service names,
@@ -111,8 +118,8 @@ public class AssessmentGenerator {
         // stuck repeating itself after a few minutes. Prompt plus limit must fit the context length set in
         // LM Studio (8192 or more).
         LlmAssessment output = llmClient.chat(
-                new LlmClient.Prompt(SYSTEM_PROMPT, userPrompt, "assessment", AssessmentSchema.SCHEMA,
-                        MAX_ANSWER_TOKENS, 0.3),
+                new LlmClient.Prompt(SYSTEM_PROMPT, userPrompt, "assessment",
+                        AssessmentSchema.schema(plan.classicQuestion().kind()), MAX_ANSWER_TOKENS, 0.3),
                 LlmAssessment.class);
         validate(output);
         List<LlmMultipleChoice> questions =
@@ -120,10 +127,8 @@ public class AssessmentGenerator {
         if (!questions.stream().allMatch(AssessmentGenerator::isValid)) {
             throw new AssessmentGenerationException("The model returned a malformed question. Please try again.");
         }
-        LlmClassicQuestion classic = output.classicQuestion();
         return new GeneratedAssessment(shuffleOptions(questions), toCodingQuestion(output.codingQuestion()),
-                new GeneratedAssessment.ClassicQuestion(LlmStory.text(classic.scenario()), classic.question(),
-                        classic.expectedPoints()));
+                toClassicQuestion(plan.classicQuestion().kind(), output.classicQuestion()));
     }
 
     // The schema should already guarantee this; checked anyway in case the server ignores response_format.
@@ -131,7 +136,8 @@ public class AssessmentGenerator {
         if (!hasSize(output.storyQuestions(), AssessmentSchema.STORY_QUESTIONS)
                 || !hasSize(output.codeQuestions(), AssessmentSchema.CODE_QUESTIONS)
                 || !hasSize(output.conceptQuestions(), AssessmentSchema.CONCEPT_QUESTIONS)
-                || output.codingQuestion() == null || output.classicQuestion() == null) {
+                || output.codingQuestion() == null || output.classicQuestion() == null
+                || output.classicQuestion().question() == null || output.classicQuestion().question().isBlank()) {
             throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
         }
         // A "What does this code print?" question without its code cannot be answered.
@@ -139,6 +145,13 @@ public class AssessmentGenerator {
             throw new AssessmentGenerationException("The model returned a code question without its code. "
                     + "Please try again.");
         }
+    }
+
+    /** The story is kept only for a scenario question, even if the model wrote one for another kind. */
+    static GeneratedAssessment.ClassicQuestion toClassicQuestion(ClassicKind kind, LlmClassicQuestion q) {
+        String scenario = kind.hasStory() ? LlmStory.text(q.scenario()) : null;
+        return new GeneratedAssessment.ClassicQuestion(kind, scenario == null || scenario.isBlank() ? null : scenario,
+                q.question().strip());
     }
 
     private static boolean hasSize(List<?> list, int size) {
@@ -387,10 +400,10 @@ public class AssessmentGenerator {
     ) {
     }
 
+    /** {@code scenario} is only in the schema for a scenario question (see {@link AssessmentSchema#schema}). */
     record LlmClassicQuestion(
             LlmStory scenario,
-            String question,
-            List<String> expectedPoints
+            String question
     ) {
     }
 }

@@ -1,6 +1,8 @@
 package interviewer.inw.learning;
 
-/** The open-ended parts of an assessment that are graded after submitting. */
+/** The parts of an assessment graded after submitting. */
 public enum AnswerType {
-    CODING, CLASSIC
+    CODING,
+    /** Only in older results: the classic question is no longer graded (see {@code AssessmentResult#classicAnswer}). */
+    CLASSIC
 }

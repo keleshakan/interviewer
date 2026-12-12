@@ -17,10 +17,11 @@ final class AssessmentSchema {
 
     /**
      * Fixed topic names, so results can be grouped by topic on the "Learn from Mistakes" page
-     * (free text gives "Concurrency", "Java Concurrency", "Multithreading", ...). Declared before SCHEMA, which uses it.
+     * (free text gives "Concurrency", "Java Concurrency", "Multithreading", ...).
+     * Declared before the schemas, which use it.
      */
     static final List<String> TOPICS = List.of(
-            "Java Language", "Collections", "Data Structures & Algorithms", "OOP & Design Patterns", "Exceptions",
+            "Java Language", "Collections", "Data Structures & Algorithms", "Web & REST APIs", "Exceptions",
             "Concurrency", "JVM & Performance", "Testing", "Databases & SQL", "Spring & Hibernate", "System Design");
 
     /**
@@ -61,7 +62,30 @@ final class AssessmentSchema {
     private static final Map<String, Object> EXPLANATION =
             text("Why correctAnswer is right for this question; never mention letters or positions");
 
-    static final Map<String, Object> SCHEMA = object(props(
+    /** A scenario classic question starts with a story; it is not scored, so it has no expected answer. */
+    private static final Map<String, Object> CLASSIC_WITH_STORY = object(props(
+            "scenario", story(SETTING,
+                    "Paragraph 2: the decision or problem the team faces now and how it came up",
+                    "Paragraph 3: the competing constraints and opinions: scale, deadlines, budget, "
+                            + "what colleagues proposed"),
+            "question", text("Open-ended question about the story, answered in prose")));
+    /** Every other kind of classic question is asked directly. */
+    private static final Map<String, Object> CLASSIC_DIRECT = object(props(
+            "question", text("The open-ended question, asked directly in 1-3 sentences without a story")));
+
+    private static final Map<String, Object> WITH_CLASSIC_STORY = build(CLASSIC_WITH_STORY);
+    private static final Map<String, Object> WITH_DIRECT_CLASSIC = build(CLASSIC_DIRECT);
+
+    private AssessmentSchema() {
+    }
+
+    /** The schema for an assessment whose classic question is of this kind. */
+    static Map<String, Object> schema(ClassicKind classicKind) {
+        return classicKind.hasStory() ? WITH_CLASSIC_STORY : WITH_DIRECT_CLASSIC;
+    }
+
+    private static Map<String, Object> build(Map<String, Object> classicQuestion) {
+        return object(props(
             "storyQuestions", array(object(props(
                     "topic", oneOf(TOPICS, "The topic this question tests"),
                     // Three required paragraphs, so the grammar forces a full story before every question.
@@ -113,17 +137,8 @@ final class AssessmentSchema {
                     "testInputs", array(shortText("A small test input (at most 10 short lines) in the same format "
                             + "as exampleInput"), 6, 8)
             )),
-            "classicQuestion", object(props(
-                    "scenario", story(SETTING,
-                            "Paragraph 2: the decision or problem the team faces now and how it came up",
-                            "Paragraph 3: the competing constraints and opinions: scale, deadlines, budget, "
-                                    + "what colleagues proposed"),
-                    "question", text("Open-ended question about the story, answered in prose"),
-                    "expectedPoints", array(shortText("A key point a strong answer covers"), 3, 5)
-            ))
-    ));
-
-    private AssessmentSchema() {
+            "classicQuestion", classicQuestion
+        ));
     }
 
     /** A story told in three paragraphs; the server joins them (see {@code AssessmentGenerator.LlmStory}). */

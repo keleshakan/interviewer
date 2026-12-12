@@ -8,10 +8,8 @@ An AI-powered technical assessment platform for Java developers. It generates a 
 - **Each assessment has:**
   - 10 multiple-choice questions: story questions, code-snippet questions and concept questions;
   - 1 coding question;
-  - 1 open-ended classic question.
-- **Automatic grading:**
-  - coding answers are run against hidden tests and reviewed by the AI;
-  - classic answers are checked against the key points a strong answer should cover.
+  - 1 open-ended classic question, which is not scored: a scenario, architecture, Java or opinion question, chosen at random.
+- **Automatic grading:** coding answers are run against hidden tests and reviewed by the AI.
 - **Learn from Mistakes:** results grouped by topic, weakest topic first.
 
 ## Tech stack

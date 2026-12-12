@@ -1,8 +1,8 @@
 spring:
   application:
     name: hk
-  profiles:
-    active: h2 # TEMPORARY: use embedded H2 (application-h2.yaml). Remove to use PostgreSQL again.
+  #profiles:
+    #active: h2 # TEMPORARY: use embedded H2 (application-h2.yaml). Remove to use PostgreSQL again.
   datasource:
     url: jdbc:postgresql://localhost:5432/postgres
     username: postgres
@@ -17,9 +17,9 @@ spring:
     show-sql: false
 
 assessment:
-  # TEST PHASE: time limits are the production limits in Seniority.java times this factor, rounded to whole
-  # minutes (0.25: junior 12, mid 17, senior 22 minutes in total). Set to 1.0 for production (45 / 65 / 90).
-  time-scale: 0.25
+  # Time limits are the limits in Seniority.java (10 min multiple choice, 15 min coding, 5 min classic: 30 in
+  # total) times this factor, rounded to whole minutes. Lower it only to keep test runs short.
+  time-scale: 1.0
 
 llm:
   base-url: http://localhost:1235/v1

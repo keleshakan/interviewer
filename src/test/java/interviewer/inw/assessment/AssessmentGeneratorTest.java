@@ -121,7 +121,7 @@ class AssessmentGeneratorTest {
 
     @Test
     void theSchemaRequiresCodeForCodeQuestionsOnly() {
-        String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.SCHEMA);
+        String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.schema(ClassicKind.SCENARIO));
 
         // "required" lists the properties in order, and property order is generation order.
         assertThat(schema)
@@ -138,6 +138,32 @@ class AssessmentGeneratorTest {
         assertThat(schema.split("\"minLength\":" + AssessmentSchema.MIN_CODE_LENGTH).length - 1).isEqualTo(1);
         // Stories for the story questions, the coding question and the classic question.
         assertThat(schema.split("\"setting\":").length - 1).isEqualTo(3);
+        // The classic question is not scored, so the model writes no expected answer for it.
+        assertThat(schema).contains("\"required\":[\"scenario\",\"question\"]").doesNotContain("expectedPoints");
+    }
+
+    @Test
+    void onlyAScenarioClassicQuestionHasAStory() {
+        for (ClassicKind kind : ClassicKind.values()) {
+            String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.schema(kind));
+            int stories = schema.split("\"setting\":").length - 1;
+            assertThat(stories).as(kind.name()).isEqualTo(kind == ClassicKind.SCENARIO ? 3 : 2);
+        }
+    }
+
+    @Test
+    void theClassicStoryIsKeptForScenarioQuestionsOnly() {
+        AssessmentGenerator.LlmClassicQuestion llm = new AssessmentGenerator.LlmClassicQuestion(
+                new AssessmentGenerator.LlmStory("Setting.", "Situation.", "Details."), " What would you do? ");
+
+        GeneratedAssessment.ClassicQuestion scenario =
+                AssessmentGenerator.toClassicQuestion(ClassicKind.SCENARIO, llm);
+        assertThat(scenario.scenario()).isEqualTo("Setting.\n\nSituation.\n\nDetails.");
+        assertThat(scenario.question()).isEqualTo("What would you do?");
+
+        GeneratedAssessment.ClassicQuestion opinion = AssessmentGenerator.toClassicQuestion(ClassicKind.OPINION, llm);
+        assertThat(opinion.kind()).isEqualTo(ClassicKind.OPINION);
+        assertThat(opinion.scenario()).isNull();
     }
 
     @Test

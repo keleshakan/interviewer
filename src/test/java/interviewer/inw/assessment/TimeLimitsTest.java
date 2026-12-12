@@ -14,19 +14,18 @@ class TimeLimitsTest {
     void aScaleOfOneGivesTheProductionLimits() {
         TimeLimits limits = new TimeLimits(1.0);
 
-        assertThat(limits.limits(Seniority.JUNIOR)).isEqualTo(minutes(15, 20, 10));
-        assertThat(limits.limits(Seniority.MID)).isEqualTo(minutes(20, 30, 15));
-        assertThat(limits.limits(Seniority.SENIOR)).isEqualTo(minutes(25, 45, 20));
+        // 30 minutes in total at every level.
+        for (Seniority level : Seniority.values()) {
+            assertThat(limits.limits(level)).isEqualTo(minutes(10, 15, 5));
+        }
     }
 
     @Test
-    void theTestPhaseScaleRoundsToWholeMinutes() {
-        TimeLimits limits = new TimeLimits(0.25);
+    void aSmallerScaleRoundsToWholeMinutes() {
+        TimeLimits limits = new TimeLimits(0.5);
 
-        // 12, 17 and 22 minutes in total.
-        assertThat(limits.limits(Seniority.JUNIOR)).isEqualTo(minutes(4, 5, 3));
-        assertThat(limits.limits(Seniority.MID)).isEqualTo(minutes(5, 8, 4));
-        assertThat(limits.limits(Seniority.SENIOR)).isEqualTo(minutes(6, 11, 5));
+        // 10 -> 5, 15 -> 8 (7.5 rounded), 5 -> 3 (2.5 rounded).
+        assertThat(limits.limits(Seniority.MID)).isEqualTo(minutes(5, 8, 3));
     }
 
     @Test

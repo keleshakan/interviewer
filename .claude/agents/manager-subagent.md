@@ -25,7 +25,7 @@ Use Bash only to read: `git log`, `git diff`, `git status`, listing files. Don't
 
 **Backend packages** (`src/main/java/interviewer/inw/`), organised by feature:
 - `assessment`: generating an assessment (`AssessmentGenerator`, `AssessmentSchema`, `QuestionPlan`, `CodeThemes`), the levels (`Seniority`, with production time limits and LLM guidance), timed sections (`Section`, `TimeLimits`, scaled by `assessment.time-scale`), and `AssessmentController` (create, advance a section, submit, time limits).
-- `grading`: `GradingService` grades coding and classic answers in the background; `CodeRunner` compiles and runs candidate Java code against hidden tests; `GradingController` serves the results for polling.
+- `grading`: `GradingService` grades coding answers in the background (the classic question is not scored); `CodeRunner` compiles and runs candidate Java code against hidden tests; `GradingController` serves the results for polling.
 - `learning`: JPA entities and repositories for results (`AssessmentResult`, `QuestionAttempt`, `AnswerEvaluation`), and `LearningService` for the "Learn from Mistakes" overview by topic.
 - `llm`: `LlmClient` (the only way to call the model: one request at a time, JSON-schema structured output, long timeouts) and `JsonSchemas` helpers.
 - `user`: users and registration. `config`: `SecurityConfig`. `controller`: `AuthController`, and `SpaController`, which forwards page URLs to `index.html`.

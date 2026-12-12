@@ -28,13 +28,6 @@ const DashboardComponent = {
                             <p>See your results by topic and get feedback on what to study next</p>
                             <button class="btn btn-primary btn-sm" @click="$router.push('/learn')">Review My Results</button>
                         </div>
-
-                        <div class="card-box">
-                            <div class="card-icon">⚙️</div>
-                            <h3>Settings</h3>
-                            <p>View and manage your account</p>
-                            <button class="btn btn-primary btn-sm" @click="$router.push('/settings')">Open Settings</button>
-                        </div>
                     </div>
 
                     <section class="info-section dashboard-feedback">

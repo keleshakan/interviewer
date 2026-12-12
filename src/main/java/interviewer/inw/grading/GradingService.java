@@ -1,7 +1,6 @@
 package interviewer.inw.grading;
 
 import interviewer.inw.assessment.GeneratedAssessment;
-import interviewer.inw.grading.GradingScores.Coverage;
 import interviewer.inw.learning.AnswerEvaluation;
 import interviewer.inw.learning.AnswerEvaluationRepository;
 import interviewer.inw.learning.AnswerType;
@@ -25,18 +24,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
-
-import static interviewer.inw.llm.JsonSchemas.array;
 import static interviewer.inw.llm.JsonSchemas.integerBetween;
 import static interviewer.inw.llm.JsonSchemas.object;
-import static interviewer.inw.llm.JsonSchemas.oneOf;
 import static interviewer.inw.llm.JsonSchemas.props;
 import static interviewer.inw.llm.JsonSchemas.string;
 
-/** Grades the coding and classic answers of submitted assessments in the background. */
+/**
+ * Grades the coding answers of submitted assessments in the background. The classic question is not scored:
+ * its answer is only saved (see {@code LearningService.record}).
+ */
 @Service
 public class GradingService {
 
@@ -48,8 +44,7 @@ public class GradingService {
             Respond only with JSON matching the required schema.
             """;
 
-    /** Longer answers are cut before grading, so the prompt fits the model's context. */
-    private static final int MAX_ANSWER_CHARS = 8000;
+    /** Longer code is cut before grading, so the prompt fits the model's context. */
     private static final int MAX_CODE_CHARS = 12000;
 
     /** About twice a normal 2-4 sentence feedback; stops a model that is stuck repeating itself. */
@@ -96,12 +91,10 @@ public class GradingService {
     public Optional<EvaluationView> evaluation(Long resultId, String username) {
         return resultRepository.findById(resultId)
                 .filter(result -> result.getUser().getUsername().equals(username))
-                .map(result -> {
-                    Map<AnswerType, AnswerEvaluation> byType = result.getEvaluations().stream()
-                            .collect(Collectors.toMap(AnswerEvaluation::getType, Function.identity()));
-                    return new EvaluationView(EvaluationView.Part.of(byType.get(AnswerType.CODING)),
-                            EvaluationView.Part.of(byType.get(AnswerType.CLASSIC)));
-                });
+                .map(result -> new EvaluationView(EvaluationView.Part.of(result.getEvaluations().stream()
+                        .filter(e -> e.getType() == AnswerType.CODING)
+                        .findFirst()
+                        .orElse(null))));
     }
 
     @PreDestroy
@@ -112,76 +105,18 @@ public class GradingService {
 
     private void gradeAll(Long resultId, GeneratedAssessment assessment) {
         for (AnswerEvaluation evaluation : evaluationRepository.findByResult_Id(resultId)) {
-            if (evaluation.getStatus() != GradingStatus.PENDING) {
+            // Older results also have a CLASSIC evaluation; classic answers are no longer graded.
+            if (evaluation.getStatus() != GradingStatus.PENDING || evaluation.getType() != AnswerType.CODING) {
                 continue;
             }
             try {
-                switch (evaluation.getType()) {
-                    case CODING -> gradeCoding(evaluation, assessment.codingQuestion());
-                    case CLASSIC -> gradeClassic(evaluation, assessment.classicQuestion());
-                }
+                gradeCoding(evaluation, assessment.codingQuestion());
             } catch (RuntimeException e) {
                 log.warn("Grading the {} answer of result {} failed", evaluation.getType(), resultId, e);
                 evaluation.fail();
             }
             evaluationRepository.save(evaluation);
         }
-    }
-
-    // Package-private for GradingServiceTest.
-    void gradeClassic(AnswerEvaluation evaluation, GeneratedAssessment.ClassicQuestion question) {
-        String answer = evaluation.getAnswer();
-        if (isBlank(answer)) {
-            evaluation.complete(0, "No answer was given.");
-            return;
-        }
-        List<String> points = question.expectedPoints();
-        if (points == null || points.isEmpty()) {
-            throw new IllegalStateException("The classic question has no expected points");
-        }
-
-        // Pasting the question or its story back is not an answer. Decided here, not by the model, which reads
-        // the story's details as "partly" covering every point.
-        CopiedText.Result copy = CopiedText.analyze(answer, question.scenario(), question.question());
-        if (copy.mostlyCopied()) {
-            evaluation.complete(0, "Your answer repeats the question and its story instead of answering it. "
-                    + "Explain your own reasoning to get credit.");
-            return;
-        }
-
-        String userPrompt = """
-                Story the question is about:
-                %s
-
-                Question:
-                %s
-
-                Key points a strong answer covers:
-                %s
-
-                Candidate's answer (text copied from the story or question is replaced by %s):
-                <answer>
-                %s
-                </answer>
-
-                For each key point, in the same order, decide whether the candidate's own words cover it:
-                yes: the answer makes this point and explains or justifies it.
-                partly: the answer touches on it, but vaguely or without any explanation.
-                no: the point is missing or wrong. Facts that only restate the story, without the candidate's own
-                reasoning about them, do not cover a point.
-                Judge the meaning, not the exact wording.
-                Then write 2-4 sentences of feedback addressed to the candidate: what was good, and what was missing
-                or could go deeper. Do not list or quote the key points.
-                """.formatted(Objects.requireNonNullElse(question.scenario(), "(none)"), question.question(),
-                numbered(points), CopiedText.MARKER, truncate(copy.markedAnswer(), MAX_ANSWER_CHARS));
-
-        ClassicGrade grade = llmClient.chat(new LlmClient.Prompt(SYSTEM_PROMPT, userPrompt, "classic_grade",
-                classicSchema(points.size()), 1500, 0.1), ClassicGrade.class);
-        if (grade.pointChecks() == null || grade.pointChecks().size() != points.size() || isBlank(grade.feedback())) {
-            throw new LlmException("The model returned a malformed grade.");
-        }
-        List<Coverage> coverage = grade.pointChecks().stream().map(check -> Coverage.from(check.covered())).toList();
-        evaluation.complete(GradingScores.classic(coverage), grade.feedback().strip());
     }
 
     // Package-private for GradingServiceTest.
@@ -293,33 +228,12 @@ public class GradingService {
                 firstError == null ? null : "First error: " + firstError);
     }
 
-    private static Map<String, Object> classicSchema(int pointCount) {
-        return object(props(
-                "pointChecks", array(object(props(
-                        "covered", oneOf(List.of("yes", "partly", "no"), "Whether the answer covers this key point")
-                )), pointCount),
-                "feedback", string("2-4 sentences of feedback addressed to the candidate, without listing the key points",
-                        0, MAX_FEEDBACK_CHARS)));
-    }
-
-    private static String numbered(List<String> items) {
-        return IntStream.range(0, items.size())
-                .mapToObj(i -> (i + 1) + ". " + items.get(i))
-                .collect(Collectors.joining("\n"));
-    }
-
     private static String truncate(String text, int maxChars) {
         return text.length() <= maxChars ? text : text.substring(0, maxChars) + "\n[... cut off ...]";
     }
 
     private static boolean isBlank(String text) {
         return text == null || text.isBlank();
-    }
-
-    record ClassicGrade(List<PointCheck> pointChecks, String feedback) {
-    }
-
-    record PointCheck(String covered) {
     }
 
     record CodeReview(String feedback, Integer qualityScore) {

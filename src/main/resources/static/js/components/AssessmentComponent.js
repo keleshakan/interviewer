@@ -1,5 +1,5 @@
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
-// The coding and classic answers are graded in the background; poll for the result.
+// The coding answer is graded in the background; poll for the result. The classic question is not scored.
 const GRADING_POLL_INTERVAL_MS = 5000;
 const GRADING_POLL_TIMEOUT_MS = 15 * 60 * 1000;
 // The countdown turns amber, then red, when this little time is left in a section.
@@ -31,6 +31,10 @@ const AssessmentComponent = {
                             <p class="subtitle-text">Level: <span class="level-badge">{{ level.label }}</span></p>
                         </div>
                         <div class="header-actions">
+                            <span v-if="assessment && leftCount" class="left-badge"
+                                  :title="'You left the assessment ' + leftCount + (leftCount === 1 ? ' time' : ' times')">
+                                ⚠ Left {{ leftCount }}×
+                            </span>
                             <span v-if="timed" class="timer" :class="timerClass" role="timer"
                                   :aria-label="'Time left for the ' + sectionName + ': ' + timerText">
                                 ⏱ {{ timerText }}
@@ -49,6 +53,8 @@ const AssessmentComponent = {
                         <p v-if="levelMinutes">Once it's ready you'll have {{ levelMinutes.total }} minutes: {{ levelMinutes.mc }} for the multiple-choice
                             questions, {{ levelMinutes.coding }} for coding and {{ levelMinutes.classic }} for the classic question.
                             The clock starts when the questions appear.</p>
+                        <p>Once the questions appear, stay on this tab: switching to another tab or application is
+                            detected, and every time you leave is counted.</p>
                     </div>
 
                     <div v-else-if="error" class="info-section">
@@ -180,10 +186,15 @@ const AssessmentComponent = {
                         </section>
 
                         <section v-if="section === 'classic'" class="info-section">
+                            <div v-if="assessment.classicQuestion.kind" class="question-header">
+                                <span class="question-count">Classic question</span>
+                                <span class="topic-chip">{{ assessment.classicQuestion.kind }}</span>
+                            </div>
                             <p v-if="assessment.classicQuestion.scenario" class="scenario">{{ assessment.classicQuestion.scenario }}</p>
                             <p class="question-text">{{ assessment.classicQuestion.question }}</p>
                             <textarea class="text-answer" v-model="classicAnswer"
                                       placeholder="Write your answer here…" :readonly="!!result"></textarea>
+                            <p class="editor-hint">This question is not scored. Answer in your own words: it shows how you think.</p>
 
                             <div v-if="confirmingSubmit" class="submit-confirm">
                                 <p class="confirm-title">Submit your assessment?</p>
@@ -255,6 +266,21 @@ const AssessmentComponent = {
                                         <p v-if="part.data.feedback" class="evaluation-feedback">{{ part.data.feedback }}</p>
                                     </template>
                                 </div>
+                                <div class="evaluation-card">
+                                    <div class="evaluation-head">
+                                        <h3>Classic Question</h3>
+                                    </div>
+                                    <p v-if="timeUsedText('classic')" class="time-used">Time used: {{ timeUsedText('classic') }}</p>
+                                    <p class="evaluation-note">
+                                        {{ classicAnswered ? 'Your answer was saved.' : 'Not answered.' }} This question is not scored.
+                                    </p>
+                                </div>
+                                <div v-if="result.focusLoss" class="evaluation-card">
+                                    <div class="evaluation-head">
+                                        <h3>Staying on the Page</h3>
+                                    </div>
+                                    <p class="evaluation-note">{{ focusLossText }}</p>
+                                </div>
                             </div>
 
                             <p>Your results were saved. <router-link to="/learn" class="link">See feedback by topic in Learn from Mistakes →</router-link></p>
@@ -266,6 +292,20 @@ const AssessmentComponent = {
                             </div>
                         </section>
                     </template>
+
+                    <div v-if="awayWarning" class="focus-warning-backdrop">
+                        <div class="focus-warning" role="alertdialog" aria-modal="true"
+                             aria-labelledby="focus-warning-title" aria-describedby="focus-warning-text">
+                            <h3 id="focus-warning-title">⚠️ You left the assessment</h3>
+                            <p id="focus-warning-text">You switched to another tab or application for {{ awayWarning.duration }}.
+                                Please stay on this page until you have submitted the assessment.</p>
+                            <p>Times you have left this assessment: <strong>{{ leftCount }}</strong>.
+                                The clock kept running while you were away.</p>
+                            <button ref="awayOk" type="button" class="btn btn-primary" @click="awayWarning = null">
+                                Back to the assessment
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </main>
         </div>
@@ -303,7 +343,17 @@ const AssessmentComponent = {
             lastCheckInAt: 0,
             checkInError: '',
             // Every level's limits, for the text shown while generating (see loadTimeLimits).
-            timeLimits: null
+            timeLimits: null,
+            // Leaving the page during a timed section (another tab, window or application): see onFocusLost.
+            leftCount: 0,
+            away: false,
+            awayStartedAt: 0,
+            // { duration } while the "you left" warning is shown.
+            awayWarning: null,
+            // True while the page itself shows a browser dialog, which also takes the focus away.
+            ownDialogOpen: false,
+            // Focus reports to the server, sent one after another so "back" never overtakes "left".
+            focusReports: Promise.resolve()
         };
     },
     computed: {
@@ -364,8 +414,7 @@ const AssessmentComponent = {
         },
         evaluationParts() {
             return [
-                { key: 'coding', label: 'Coding' },
-                { key: 'classic', label: 'Classic Question' }
+                { key: 'coding', label: 'Coding' }
             ].map(part => {
                 // undefined: not loaded yet; null: the server has no grading for this part.
                 const data = this.evaluation ? this.evaluation[part.key] : undefined;
@@ -400,13 +449,20 @@ const AssessmentComponent = {
                 },
                 {
                     key: 'classic', label: 'Classic Question', enabled: open('classic'), done: this.classicAnswered,
-                    meta: review ? this.gradeMeta('classic') : (this.classicAnswered ? 'Answered' : 'Not answered') + limit('classic')
+                    meta: review ? (this.classicAnswered ? 'Answered · not scored' : 'Not answered')
+                        : (this.classicAnswered ? 'Answered' : 'Not answered') + limit('classic')
                 }
             ];
             if (review) {
                 steps.push({ key: 'result', label: 'Result', enabled: true, done: false, meta: `${this.scorePercent}%` });
             }
             return steps;
+        },
+        focusLossText() {
+            const loss = this.result.focusLoss;
+            if (!loss.timesLeft) return 'You stayed on the assessment page the whole time.';
+            return `You left the assessment window ${loss.timesLeft} ${loss.timesLeft === 1 ? 'time' : 'times'}, `
+                + `${formatSeconds(loss.secondsAway)} in total. This is recorded, not scored.`;
         },
         submitWarnings() {
             const warnings = [];
@@ -433,6 +489,10 @@ const AssessmentComponent = {
             this.submitError = '';
             this.confirmingAdvance = false;
             this.advanceError = '';
+            this.leftCount = 0;
+            this.away = false;
+            this.awayWarning = null;
+            this.focusReports = Promise.resolve();
             try {
                 const response = await fetch('/api/assessment?level=' + encodeURIComponent(this.level.value), {
                     method: 'POST',
@@ -604,8 +664,53 @@ const AssessmentComponent = {
             }
         },
         onVisibilityChange() {
+            if (document.visibilityState === 'hidden') {
+                this.onFocusLost();
+                return;
+            }
+            this.onFocusBack();
             // Background tabs run timers late; catch up as soon as the tab is visible again.
-            if (document.visibilityState === 'visible') this.tick();
+            this.tick();
+        },
+        /**
+         * The page lost the focus during a timed section: the candidate switched tab (visibilitychange) or went to
+         * another window or application (window blur). Switching tab fires both events; this counts it once.
+         */
+        onFocusLost() {
+            if (!this.timed || this.away || this.ownDialogOpen) return;
+            this.away = true;
+            this.awayStartedAt = Date.now();
+            this.leftCount++;
+            this.reportFocus('left');
+        },
+        /** The candidate is back: warn them, unless the assessment has ended meanwhile. */
+        onFocusBack() {
+            if (!this.away) return;
+            this.away = false;
+            this.reportFocus('back');
+            if (!this.inProgress) return;
+            const seconds = Math.max(1, Math.round((Date.now() - this.awayStartedAt) / 1000));
+            this.awayWarning = {
+                duration: seconds < 60 ? seconds + (seconds === 1 ? ' second' : ' seconds') : formatSeconds(seconds) + ' minutes'
+            };
+            this.$nextTick(() => this.$refs.awayOk && this.$refs.awayOk.focus());
+        },
+        /**
+         * Tells the server the candidate left the page or came back; the server counts and times it. Errors are
+         * only logged: reporting must never interrupt the assessment.
+         */
+        reportFocus(state) {
+            const assessmentId = this.assessment.id;
+            this.focusReports = this.focusReports
+                .then(() => fetch('/api/assessment/focus', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    // The tab may be in the background or closing.
+                    keepalive: true,
+                    body: JSON.stringify({ assessmentId, state })
+                }))
+                .catch(e => console.error('Focus report error:', e));
         },
         timeUsedText(key) {
             if (!this.result || !this.result.timeUsed) return '';
@@ -721,7 +826,12 @@ const AssessmentComponent = {
     beforeRouteLeave(to) {
         // Logout and expired sessions go to /login; the answers are lost either way, so don't ask.
         if (!this.inProgress || to.path === '/login') return true;
-        return window.confirm('Leave the assessment? Your answers will be lost.');
+        this.ownDialogOpen = true;
+        try {
+            return window.confirm('Leave the assessment? Your answers will be lost.');
+        } finally {
+            this.ownDialogOpen = false;
+        }
     },
     created() {
         if (!this.level) {
@@ -733,10 +843,14 @@ const AssessmentComponent = {
     },
     mounted() {
         window.addEventListener('beforeunload', this.warnBeforeUnload);
+        window.addEventListener('blur', this.onFocusLost);
+        window.addEventListener('focus', this.onFocusBack);
         document.addEventListener('visibilitychange', this.onVisibilityChange);
     },
     unmounted() {
         window.removeEventListener('beforeunload', this.warnBeforeUnload);
+        window.removeEventListener('blur', this.onFocusLost);
+        window.removeEventListener('focus', this.onFocusBack);
         document.removeEventListener('visibilitychange', this.onVisibilityChange);
         this.stopPolling();
         this.stopTicking();

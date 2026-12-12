@@ -1,6 +1,6 @@
 const SENIORITY_LEVELS = [
     { value: 'junior', label: 'Junior', icon: '🌱', description: '0–2 years of experience. Fundamentals, basic data structures and simple algorithms.' },
-    { value: 'mid', label: 'Mid-Level', icon: '🚀', description: '2–5 years of experience. Problem solving, clean code and common design patterns.' },
+    { value: 'mid', label: 'Mid-Level', icon: '🚀', description: '2–5 years of experience. Problem solving, clean code and REST APIs.' },
     { value: 'senior', label: 'Senior', icon: '🏆', description: '5+ years of experience. Complex algorithms, system design and optimization.' }
 ];
 
@@ -63,9 +63,27 @@ const SeniorityComponent = {
                         </div>
                     </div>
 
+                    <div class="info-section rules">
+                        <h3>Before you start</h3>
+                        <ul class="rules-list">
+                            <li><strong>Stay on this tab.</strong> While a part is running, the app detects when you
+                                switch to another tab, window or application. You'll see a warning when you come back,
+                                and every time you leave is counted.</li>
+                            <li><strong>The clock keeps running</strong> while you are away. Time spent elsewhere is not
+                                given back.</li>
+                            <li><strong>Work on your own.</strong> Don't use other websites, AI assistants or an IDE
+                                during the assessment.</li>
+                            <li><strong>Don't reload or close the page.</strong> Your answers would be lost.</li>
+                        </ul>
+                        <label class="rules-accept">
+                            <input type="checkbox" v-model="accepted">
+                            I have read the rules and will stay on this tab until I submit.
+                        </label>
+                    </div>
+
                     <div class="page-actions">
                         <button class="btn btn-secondary" @click="$router.push('/dashboard')">Back</button>
-                        <button class="btn btn-primary btn-inline" :disabled="!selected" @click="startAssessment">
+                        <button class="btn btn-primary btn-inline" :disabled="!selected || !accepted" @click="startAssessment">
                             Start Assessment
                         </button>
                     </div>
@@ -77,6 +95,7 @@ const SeniorityComponent = {
         return {
             levels: SENIORITY_LEVELS,
             selected: null,
+            accepted: false,
             timeLimits: null
         };
     },

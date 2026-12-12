@@ -13,14 +13,17 @@ class AssessmentSchemaTest {
     /** A model stuck repeating itself fills the whole context unless the grammar makes it close the string. */
     @Test
     void everyFreeTextStringHasAnUpperBound() {
-        List<String> unbounded = new ArrayList<>();
-        collectUnboundedStrings(AssessmentSchema.SCHEMA, "$", unbounded);
-        assertThat(unbounded).isEmpty();
+        for (ClassicKind kind : ClassicKind.values()) {
+            List<String> unbounded = new ArrayList<>();
+            collectUnboundedStrings(AssessmentSchema.schema(kind), "$", unbounded);
+            assertThat(unbounded).as(kind.name()).isEmpty();
+        }
     }
 
     @Test
     void codeQuestionsStillRequireASnippet() {
-        Map<String, Object> code = property(items(property(AssessmentSchema.SCHEMA, "codeQuestions")), "code");
+        Map<String, Object> codeQuestions = property(AssessmentSchema.schema(ClassicKind.JAVA), "codeQuestions");
+        Map<String, Object> code = property(items(codeQuestions), "code");
         assertThat(code.get("minLength")).isEqualTo(AssessmentSchema.MIN_CODE_LENGTH);
         assertThat((Integer) code.get("maxLength")).isGreaterThan(AssessmentSchema.MIN_CODE_LENGTH);
     }

@@ -47,10 +47,14 @@ public record GeneratedAssessment(
     public record TestCase(String input, String expectedOutput) implements Serializable {
     }
 
+    /**
+     * An open-ended question answered in prose. It is not scored, so there is no expected answer.
+     * {@code scenario} is the story of a {@link ClassicKind#SCENARIO} question and null for the other kinds.
+     */
     public record ClassicQuestion(
+            ClassicKind kind,
             String scenario,
-            String question,
-            List<String> expectedPoints
+            String question
     ) implements Serializable {
     }
 }

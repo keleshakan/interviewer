@@ -6,20 +6,20 @@ import java.util.Optional;
 
 public enum Seniority {
     JUNIOR("junior", "Junior", "0-2 years of experience. Focus on fundamentals, basic data structures and simple algorithms.",
-            15, 20, 10,
+            10, 15, 5,
             """
             - Story questions: fundamentals applied to a small, concrete situation at work: choosing the right
-              collection, basic exception handling, simple OOP and SQL.
+              collection, basic exception handling, simple SQL and HTTP requests.
               Story: 2-3 sentences per paragraph, optionally with a code snippet of up to 10 lines.
             - Code questions: a snippet of 5-10 lines (a short main method or one small method) testing one basic
               concept. Readable, no tricks beyond the planned theme.
             - Concept questions: short and direct, on fundamentals: String and collection behaviour, exceptions,
-              basic OOP, simple SQL.
+              HTTP methods and status codes, simple SQL.
             - Coding: a straightforward problem for about %d minutes, framed as a small task from a real project.
-            - Classic: a question about a basic design choice the candidate has to explain in their own words.
+            - Classic: about fundamentals; a few clear sentences in the candidate's own words should be enough.
             """),
-    MID("mid", "Mid-Level", "2-5 years of experience. Focus on problem solving, clean code and common design patterns.",
-            20, 30, 15,
+    MID("mid", "Mid-Level", "2-5 years of experience. Focus on problem solving, clean code and REST APIs.",
+            10, 15, 5,
             """
             - Story questions: apply knowledge to a realistic production situation: finding the cause of a described
               bug, choosing between two designs, spotting a code smell, SQL query and index behaviour, basic thread
@@ -28,19 +28,20 @@ public enum Seniority {
               methods) that hides a common pitfall an inexperienced developer misses. The answer needs a careful
               read, not just recognising a keyword.
             - Concept questions: direct questions on common pitfalls and APIs: equals and hashCode, streams,
-              generics, design patterns, transactions, indexes.
+              generics, REST API design (status codes, idempotency, validation), transactions, indexes.
             - Coding: a problem for about %d minutes that needs a sensible data structure, framed as a real feature
               with business context.
-            - Classic: a trade-off between two reasonable approaches in a described project.
+            - Classic: a question where a good answer weighs two reasonable approaches or points of view.
             """),
     SENIOR("senior", "Senior", "5+ years of experience. Focus on complex algorithms, system design, concurrency and optimization.",
-            25, 45, 20,
+            10, 15, 5,
             """
             - Multiple choice: hard questions that challenge a developer with 5+ years of experience. Use topics such as
               subtle concurrency bugs (visibility, race conditions, deadlocks, CompletableFuture and thread pool pitfalls),
               JVM memory and garbage collection, performance under load, transaction isolation and locking,
               Spring and Hibernate pitfalls (N+1 queries, lazy loading, @Transactional proxies), caching, idempotency,
-              retries and consistency in distributed systems, API and architecture decisions.
+              retries and consistency in distributed systems, REST API idempotency and error handling, API and
+              architecture decisions.
               All four answers must look plausible to a mid-level developer; wrong answers should be common misconceptions.
               Difficulty check for every question: if a developer with 3 years of experience would answer it at
               once without hesitation, it is too easy; make it harder.
@@ -56,8 +57,8 @@ public enum Seniority {
               and happens-before, garbage collection, isolation levels, proxy behaviour.
             - Coding: a demanding problem for about %d minutes that needs an efficient algorithm and careful edge-case
               handling, framed as a real production feature, with input size limits that rule out a naive solution.
-            - Classic: a system design or architecture decision with competing constraints (scale, consistency,
-              cost, team), where a strong answer discusses trade-offs and failure modes.
+            - Classic: a demanding question where a strong answer discusses trade-offs, failure modes and
+              experience from real projects (for architecture: scale, consistency, cost and the team).
             """);
 
     private final String value;

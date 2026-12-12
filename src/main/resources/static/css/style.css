@@ -1304,3 +1304,197 @@ pre {
         padding: 1rem;
     }
 }
+
+/* Rules shown before an assessment starts */
+.rules {
+    margin-top: 1.5rem;
+}
+
+.rules h3 {
+    margin-bottom: 1rem;
+}
+
+.rules-list {
+    margin: 0 0 1rem 1.25rem;
+    color: var(--text-muted);
+    line-height: 1.6;
+}
+
+.rules-list li + li {
+    margin-top: 0.4rem;
+}
+
+.rules-list strong {
+    color: var(--text);
+}
+
+.rules-accept {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+}
+
+.rules-accept input {
+    width: 1.1rem;
+    height: 1.1rem;
+    flex-shrink: 0;
+}
+
+/* Leaving the page during an assessment */
+.left-badge {
+    display: inline-block;
+    padding: 0.35rem 0.9rem;
+    border-radius: 999px;
+    background: #fef3c7;
+    color: #92400e;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.focus-warning-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: rgba(15, 23, 42, 0.6);
+}
+
+.focus-warning {
+    width: 100%;
+    max-width: 460px;
+    background: var(--card);
+    border-radius: 12px;
+    border-top: 6px solid var(--warning);
+    padding: 1.5rem;
+    box-shadow: 0 20px 40px rgba(15, 23, 42, 0.3);
+}
+
+.focus-warning h3 {
+    color: #92400e;
+    margin-bottom: 0.75rem;
+}
+
+.focus-warning p {
+    color: var(--text-muted);
+    margin-bottom: 0.75rem;
+}
+
+.focus-warning .btn {
+    margin-top: 0.5rem;
+}
+
+/* User menu at the top right: the name opens Settings and Logout */
+.user-menu {
+    position: relative;
+}
+
+.user-menu-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.35rem 0.75rem 0.35rem 0.35rem;
+    border: 1px solid var(--card-border);
+    border-radius: 999px;
+    background: var(--card);
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.user-menu-toggle:hover,
+.user-menu-toggle[aria-expanded="true"] {
+    background: var(--input-bg);
+    border-color: var(--input-border);
+}
+
+.user-menu-toggle:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+.user-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    background: var(--primary);
+    color: white;
+    font-size: 0.9rem;
+}
+
+.user-caret {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    transition: transform 0.2s ease;
+}
+
+.user-caret.open {
+    transform: rotate(180deg);
+}
+
+.user-dropdown {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    z-index: 900;
+    min-width: 220px;
+    padding: 0.4rem;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.15);
+}
+
+.user-dropdown-header {
+    padding: 0.5rem 0.75rem 0.6rem;
+    margin-bottom: 0.3rem;
+    border-bottom: 1px solid var(--card-border);
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}
+
+.user-dropdown-header strong {
+    color: var(--text);
+}
+
+.user-dropdown-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    padding: 0.6rem 0.75rem;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.user-dropdown-item:hover,
+.user-dropdown-item:focus-visible {
+    background: var(--input-bg);
+    outline: none;
+}
+
+.user-dropdown-logout {
+    color: #b91c1c;
+}
+
+@media (max-width: 600px) {
+    .user-dropdown {
+        right: 50%;
+        transform: translateX(50%);
+    }
+}

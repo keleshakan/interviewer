@@ -34,19 +34,23 @@ public class LearningService {
     }
 
     /**
-     * Saves a submitted assessment: the graded multiple-choice questions, plus the coding and classic answers as
-     * PENDING evaluations for background grading.
+     * Saves a submitted assessment: the graded multiple-choice questions, the coding answer as a PENDING evaluation
+     * for background grading, and the classic answer, which is not scored.
      *
      * @param timeUsed seconds spent in each section
+     * @param focusLoss how often and how long the candidate left the page
      * @return the id of the saved result
      */
     @Transactional
     public Long record(String username, Seniority seniority, List<GradedQuestion> graded,
-                       String codingAnswer, String classicAnswer, SectionSeconds timeUsed) {
+                       String codingAnswer, String classicAnswer, SectionSeconds timeUsed,
+                       FocusLoss focusLoss) {
         User user = findUser(username);
         int correct = (int) graded.stream().filter(GradedQuestion::correct).count();
         AssessmentResult result = new AssessmentResult(user, seniority, correct, graded.size(), Instant.now());
         result.setTimeUsed(timeUsed);
+        result.setClassicAnswer(classicAnswer);
+        result.setFocusLoss(focusLoss);
         for (int i = 0; i < graded.size(); i++) {
             GradedQuestion g = graded.get(i);
             GeneratedAssessment.MultipleChoiceQuestion q = g.question();
@@ -54,7 +58,6 @@ public class LearningService {
                     optionText(q, g.answer()), q.options().get(q.correctOptionIndex()), g.correct(), q.explanation()));
         }
         result.addEvaluation(new AnswerEvaluation(AnswerType.CODING, codingAnswer));
-        result.addEvaluation(new AnswerEvaluation(AnswerType.CLASSIC, classicAnswer));
         return resultRepository.save(result).getId();
     }
 

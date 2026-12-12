@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
 import java.util.stream.IntStream;
@@ -11,7 +12,8 @@ import java.util.stream.IntStream;
 /**
  * Decides what each question is about before the model writes it: a different topic for every multiple-choice
  * question, a different kind for every code and concept question, a level-appropriate theme for every code snippet,
- * and a different setting, role and opening line for every story. Chosen here at random, because a small model left to itself writes near-identical questions
+ * a different setting, role and opening line for every story, and the kind and subject of the classic question.
+ * Chosen here at random, because a small model left to itself writes near-identical questions
  * ("You are a backend developer at ...").
  */
 record QuestionPlan(
@@ -19,7 +21,7 @@ record QuestionPlan(
         List<CodeQuestion> codeQuestions,
         List<ConceptQuestion> conceptQuestions,
         Story codingStory,
-        Story classicStory
+        ClassicPlan classicQuestion
 ) {
 
     private static final List<String> SETTINGS = List.of(
@@ -50,7 +52,7 @@ record QuestionPlan(
             "Begin with the title of a bug report, quoted.",
             "Begin with what your manager asked you that morning.");
 
-    /** The story questions, then the coding and the classic question. */
+    /** The story questions, then the coding and the classic question (used only for a scenario question). */
     static final int STORIES = AssessmentSchema.STORY_QUESTIONS + 2;
 
     record Story(String setting, String role, String opening) {
@@ -68,6 +70,10 @@ record QuestionPlan(
     }
 
     record ConceptQuestion(String topic, String kind) {
+    }
+
+    /** {@code subject} is null for a scenario question, whose story sets the subject; {@code story} is null otherwise. */
+    record ClassicPlan(ClassicKind kind, String subject, Story story) {
     }
 
     static QuestionPlan random(Seniority seniority, Random random) {
@@ -101,7 +107,17 @@ record QuestionPlan(
                 .mapToObj(i -> new ConceptQuestion(topics.get(storyCount + i), conceptKinds.get(i % conceptKinds.size())))
                 .toList();
         return new QuestionPlan(storyQuestions, List.copyOf(codeQuestions), conceptQuestions,
-                stories.get(storyCount), stories.get(storyCount + 1));
+                stories.get(storyCount), classicPlan(stories.get(storyCount + 1), random));
+    }
+
+    private static ClassicPlan classicPlan(Story story, Random random) {
+        ClassicKind[] kinds = ClassicKind.values();
+        ClassicKind kind = kinds[random.nextInt(kinds.length)];
+        if (kind.hasStory()) {
+            return new ClassicPlan(kind, null, story);
+        }
+        List<String> subjects = kind.subjects();
+        return new ClassicPlan(kind, subjects.get(random.nextInt(subjects.size())), null);
     }
 
     /** The plan as prompt text. */
@@ -123,7 +139,12 @@ record QuestionPlan(
             text.append(i + 1).append(". Topic: ").append(q.topic()).append(". Kind: ").append(q.kind()).append(".\n");
         }
         text.append("codingQuestion story: ").append(codingStory.describe()).append('\n');
-        text.append("classicQuestion story: ").append(classicStory.describe()).append('\n');
+        ClassicKind kind = classicQuestion.kind();
+        text.append("classicQuestion: ").append(kind.label().toLowerCase(Locale.ROOT)).append(" question, ")
+                .append(kind.instruction()).append(". ")
+                .append(kind.hasStory() ? "Story: " + classicQuestion.story().describe()
+                        : "Subject: " + classicQuestion.subject() + ".")
+                .append('\n');
         return text.toString();
     }
 

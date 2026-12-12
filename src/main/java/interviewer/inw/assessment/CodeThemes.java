@@ -26,7 +26,9 @@ final class CodeThemes {
                     new CodeTheme("Exceptions", "a NullPointerException from calling a method on a field that was never set"),
                     new CodeTheme("Collections", "ArrayList add, remove by index and size"),
                     new CodeTheme("Collections", "HashMap put with a key that already exists"),
-                    new CodeTheme("OOP & Design Patterns", "an overridden method called through a superclass reference"),
+                    new CodeTheme("Java Language", "an overridden method called through a superclass reference"),
+                    new CodeTheme("Web & REST APIs", "a Spring @GetMapping with @PathVariable versus @RequestParam: which "
+                            + "URL reaches the method and which value is bound"),
                     new CodeTheme("Testing", "a JUnit test whose expected value is wrong, so it fails on correct code"),
                     new CodeTheme("Databases & SQL", "a SQL query with WHERE and ORDER BY on a small table given as rows")),
             Seniority.MID, List.of(
@@ -38,7 +40,9 @@ final class CodeThemes {
                     new CodeTheme("Java Language", "stream laziness: map or peek with a side effect and no terminal operation"),
                     new CodeTheme("Java Language", "Optional.orElse evaluating its argument even when a value is present"),
                     new CodeTheme("Java Language", "the order of static and instance initializers and constructors"),
-                    new CodeTheme("OOP & Design Patterns", "overloading chosen at compile time versus overriding at runtime"),
+                    new CodeTheme("Java Language", "overloading chosen at compile time versus overriding at runtime"),
+                    new CodeTheme("Web & REST APIs", "a @RestController method that catches an error and returns status "
+                            + "200 with an error message in the body instead of a 4xx or 5xx status"),
                     new CodeTheme("Exceptions", "try-with-resources closing order and a suppressed exception"),
                     new CodeTheme("Concurrency", "count++ on a shared field from two threads without synchronization"),
                     new CodeTheme("Spring & Hibernate", "@Transactional on a method called from the same class"),
@@ -69,7 +73,9 @@ final class CodeThemes {
                     new CodeTheme("Spring & Hibernate", "equals and hashCode of a JPA entity based on a generated id"),
                     new CodeTheme("Databases & SQL", "a lost update when two transactions read, modify and write the same "
                             + "row under READ COMMITTED"),
-                    new CodeTheme("OOP & Design Patterns", "an overridable method called from a constructor, so the "
+                    new CodeTheme("Web & REST APIs", "a POST endpoint that creates an order and is retried by the client "
+                            + "after a timeout, creating a duplicate because there is no idempotency key"),
+                    new CodeTheme("Java Language", "an overridable method called from a constructor, so the "
                             + "subclass sees an uninitialized field"),
                     new CodeTheme("Data Structures & Algorithms", "integer overflow in a binary search midpoint or a sum"),
                     new CodeTheme("Testing", "a test that passes by accident because an exception is swallowed or an "

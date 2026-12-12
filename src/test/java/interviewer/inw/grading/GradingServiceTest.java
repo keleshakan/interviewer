@@ -1,6 +1,5 @@
 package interviewer.inw.grading;
 
-import interviewer.inw.assessment.GeneratedAssessment.ClassicQuestion;
 import interviewer.inw.assessment.GeneratedAssessment.CodingQuestion;
 import interviewer.inw.assessment.GeneratedAssessment.TestCase;
 import interviewer.inw.learning.AnswerEvaluation;
@@ -15,7 +14,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Coding and classic grading with the real code runner and a fake LLM. */
+/** Coding grading with the real code runner and a fake LLM. */
 class GradingServiceTest {
 
     private static final String STARTER = """
@@ -122,45 +121,6 @@ class GradingServiceTest {
         assertThat(llm.prompts).isEmpty();
     }
 
-    private static final ClassicQuestion CLASSIC = new ClassicQuestion(
-            "You are a senior engineer at Northwind Pay. The CTO wants the payment monolith split into "
-                    + "microservices before Black Friday, eight weeks away.",
-            "What would you recommend, and how would you reduce the risk?",
-            List.of("Point one", "Point two", "Point three", "Point four"));
-
-    @Test
-    void aPastedQuestionScoresZeroWithoutCallingTheModel() {
-        AnswerEvaluation evaluation = new AnswerEvaluation(AnswerType.CLASSIC,
-                CLASSIC.scenario() + "\n" + CLASSIC.question());
-
-        service.gradeClassic(evaluation, CLASSIC);
-
-        assertThat(evaluation.getStatus()).isEqualTo(GradingStatus.DONE);
-        assertThat(evaluation.getScore()).isZero();
-        assertThat(evaluation.getFeedback()).startsWith("Your answer repeats the question");
-        assertThat(llm.prompts).isEmpty();
-    }
-
-    @Test
-    void copiedPassagesAreHiddenFromTheGrader() {
-        llm.review = new GradingService.ClassicGrade(List.of(
-                new GradingService.PointCheck("yes"), new GradingService.PointCheck("partly"),
-                new GradingService.PointCheck("no"), new GradingService.PointCheck("no")), "Some good ideas.");
-        String answer = "The CTO wants the payment monolith split into microservices before Black Friday. I would "
-                + "not do that now: freeze risky changes, add monitoring and load tests, and extract one service "
-                + "after the peak, behind a feature flag so it can be rolled back.";
-        AnswerEvaluation evaluation = new AnswerEvaluation(AnswerType.CLASSIC, answer);
-
-        service.gradeClassic(evaluation, CLASSIC);
-
-        assertThat(evaluation.getScore()).isEqualTo(38);
-        String prompt = llm.lastPrompt();
-        String answerBlock = prompt.substring(prompt.indexOf("<answer>"), prompt.indexOf("</answer>"));
-        assertThat(answerBlock)
-                .startsWith("<answer>\n" + CopiedText.MARKER + ". I would not do that now")
-                .doesNotContain("The CTO wants the payment monolith split");
-    }
-
     private AnswerEvaluation grade(String code, List<TestCase> tests) {
         AnswerEvaluation evaluation = new AnswerEvaluation(AnswerType.CODING, code);
         service.gradeCoding(evaluation, new CodingQuestion("Sum", "You build a calculator.", "Print a + b.", "1 2", "3",
@@ -171,7 +131,7 @@ class GradingServiceTest {
     private static final class FakeLlm extends LlmClient {
 
         final List<Prompt> prompts = new ArrayList<>();
-        /** The model's answer: a CodeReview or a ClassicGrade. */
+        /** The model's answer: a CodeReview. */
         Object review;
         LlmException failure;
 

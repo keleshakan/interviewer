@@ -41,11 +41,20 @@ public class AssessmentResult {
 
     private Integer classicSeconds;
 
+    // How often and how long the candidate left the page (FocusLoss). Null for results saved before it was recorded.
+    private Integer timesLeft;
+
+    private Integer secondsAway;
+
+    /** The answer to the classic question. It is not scored. Null for results saved before it was stored here. */
+    @Column(columnDefinition = "TEXT")
+    private String classicAnswer;
+
     @OneToMany(mappedBy = "result", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("questionNumber")
     private List<QuestionAttempt> attempts = new ArrayList<>();
 
-    /** The coding and classic answers, graded in the background after submitting. */
+    /** The coding answer, graded in the background after submitting (older results also have a classic one). */
     @OneToMany(mappedBy = "result", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<AnswerEvaluation> evaluations = new ArrayList<>();
 
@@ -106,6 +115,24 @@ public class AssessmentResult {
 
     public List<QuestionAttempt> getAttempts() {
         return attempts;
+    }
+
+    /** Null for results saved before leaving the page was recorded. */
+    public FocusLoss getFocusLoss() {
+        return timesLeft == null ? null : new FocusLoss(timesLeft, secondsAway == null ? 0 : secondsAway);
+    }
+
+    public void setFocusLoss(FocusLoss focusLoss) {
+        this.timesLeft = focusLoss.timesLeft();
+        this.secondsAway = focusLoss.secondsAway();
+    }
+
+    public String getClassicAnswer() {
+        return classicAnswer;
+    }
+
+    public void setClassicAnswer(String classicAnswer) {
+        this.classicAnswer = classicAnswer;
     }
 
     public List<AnswerEvaluation> getEvaluations() {
