@@ -36,7 +36,7 @@ defines the `Clock` bean (`Clock.systemUTC()`).
 
 | Package | Owns | Main classes |
 |---|---|---|
-| `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (create, advance, submit, time limits; holds `StoredAssessment` in the session), `AssessmentGenerator` (prompt, validation, option shuffling, builds hidden tests), `AssessmentSchema` (JSON schema for the model, question counts, fixed `TOPICS`), `QuestionPlan` (random topics, kinds, story settings, coding patterns), `CodeThemes` (per-level code-snippet themes), `CodingPatterns` (per-level LeetCode difficulty and algorithm patterns), `GeneratedAssessment` (server-side model incl. secrets), `Seniority` (levels, production time limits, prompt guidance), `Section` (mc / coding / coding2), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
+| `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (create, advance, submit, time limits; holds `StoredAssessment` in the session), `AssessmentGenerator` (prompt, validation, option shuffling, builds hidden tests), `AssessmentSchema` (JSON schemas for the multiple-choice, coding and review calls, question counts, fixed `TOPICS`), `MultipleChoiceChecks` (rule checks of a question), `QuestionReviewer` (blind review by the model), `QuestionPlan` (random topics, kinds, story settings, coding patterns), `CodeThemes` (per-level code-snippet themes), `CodingPatterns` (per-level LeetCode difficulty and algorithm patterns), `GeneratedAssessment` (server-side model incl. secrets), `Seniority` (levels, production time limits, prompt guidance), `Section` (mc / coding / coding2), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
 | `grading` | Grading coding answers, running code, polling endpoint | `GradingService` (single-thread background executor), `CodeRunner` (compile + run in child JVMs), `JudgeProgram` (assembles `Solution` + hidden harness + `Judge` helper from `resources/judge/Judge.java.txt`), `GradingScores` (score formulas), `EvaluationView` (what the browser sees), `GradingController`, `GradingCleanup` (marks interrupted grading FAILED at startup) |
 | `learning` | Persisted results and the "Learn from Mistakes" overview | Entities `AssessmentResult`, `QuestionAttempt`, `AnswerEvaluation`; repositories `AssessmentResultRepository`, `QuestionAttemptRepository`, `AnswerEvaluationRepository`; `LearningService`, `LearningController`, `LearningOverview`; `SectionSeconds`, `FocusLoss`, `AssessmentPoints` (points out of 100), `GradedQuestion`, enums `AnswerType`, `GradingStatus` |
 | `llm` | The only way to call the model | `LlmClient` (`Prompt` record, one request at a time, JSON-schema output), `JsonSchemas` (schema builder helpers), `LlmException` (message is safe to show users) |
@@ -73,10 +73,20 @@ section 12).
    - `QuestionPlan.random` picks a distinct topic per question (from `AssessmentSchema.TOPICS`), question kinds,
      code themes (`CodeThemes.forLevel`), story setting/role/opening, and the coding questions' difficulty and two different
      algorithm patterns (`CodingPatterns`).
-   - One `LlmClient.chat` call with `AssessmentSchema.schema()`, max 6000 tokens, temperature 0.3. The model returns
-     5 story, 3 code and 2 concept questions and exactly 2 coding questions.
-   - Validation (counts, code present, 3 distinct wrong answers). Failure throws `AssessmentGenerationException`.
-   - Questions are interleaved (`mixQuestions`) and options shuffled; the correct index is recorded server-side.
+   - Call 1 (`AssessmentSchema.multipleChoice(5, 3, 2)`, max 6000 tokens, temperature 0.3): 5 story, 3 code and
+     2 concept questions. Each question's fields come in this order: `question`, `answerFormat` (what all four
+     answers are), `explanation` (the answer worked out first), `correctAnswer`, then 3 `wrongAnswers` as
+     `{mistake, answer}`: each wrong answer starts from a concrete misconception, so it is about the question.
+   - Checks: `MultipleChoiceChecks` (3 distinct non-empty wrong answers, no "all/none of the above", no letters or
+     positions, no correct answer that gives itself away by length, code present). Then, if
+     `assessment.review.enabled`, `QuestionReviewer` makes one call (temperature 0) in which the model solves all
+     10 blind and names unrelated options and ambiguous questions. Up to `MAX_REWRITES` = 4 questions (rule
+     failures first) are rewritten in one more call, with their plan entries and problems; a new version is used
+     only if it passes the checks. A failed review or rewrite keeps the questions; a question that still breaks a
+     rule throws `AssessmentGenerationException`. Flags and rewrites are logged at INFO.
+   - Questions are interleaved (`mixQuestions`) and options shuffled; the correct index and each option's note (the
+     mistake behind a wrong answer) are recorded server-side.
+   - Call 2 (`AssessmentSchema.coding(2)`): the 2 coding questions, with only the coding guidance of the level.
    - Each coding question is LeetCode-style: no story, a problem statement, 2-3 examples and constraints. The model
      writes `class Solution` twice (starter with a TODO, reference solution), a hidden harness (`public class Main`
      reading one parameter per input line with the server's `Judge` helper and printing with `Judge.print`), the
@@ -420,6 +430,26 @@ the code when this document was created; where the code does not say why, this i
   total time.
 - Limits: the model now writes two coding questions in one call, so generation takes longer and uses more of the
   6000-token answer limit. Old results keep the weights they were taken with (`AssessmentPoints.isOld`).
+**2026-12-13: Multiple-choice questions are written from mistakes, checked and rewritten.**
+- Decision: the multiple-choice questions and the coding questions are written in two calls. In the schema the model
+  writes `answerFormat` and the `explanation` before the answers, and every wrong answer as `{mistake, answer}`.
+  `MultipleChoiceChecks` applies rule checks, and `QuestionReviewer` lets the model solve the questions blind in a
+  separate call; up to 4 flagged questions are rewritten. Candidates see each wrong option's mistake after
+  submitting (`QuestionResult.optionNotes`); the notes are not stored.
+- Reason: the user saw wrong answers unrelated to the question and questions with more than one defensible answer.
+  Reasoning first and a misconception per wrong answer keep the options on topic; a fresh-context review catches
+  what the writing call talked itself into. Splitting the calls gives each part the full answer budget.
+- Limits: about one more minute per assessment (`assessment.review.enabled: false` turns the review off). The
+  reviewer is the same small model, so it misses some problems and flags some good questions; rewritten questions
+  are not reviewed again.
+**2026-12-13: Enum check constraints are rebuilt on startup.**
+- Decision: `EnumCheckConstraints` drops and re-adds the check constraints of the enum columns
+  (`answer_evaluations.type` and `status`, `assessment_results.seniority`) with the current enum values on every
+  startup, after Hibernate has updated the schema.
+- Reason: Hibernate writes the allowed enum values into a check constraint when it creates a table, and
+  `ddl-auto: update` never changes it, so the new `SECOND_CODING` value was rejected by PostgreSQL.
+- Limits: a new enum column needs an entry in `EnumCheckConstraints.COLUMNS`. A real migration tool (Flyway) would
+  replace this.
 
 ## 12. Open structural points (for the next decisions)
 

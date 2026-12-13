@@ -4,14 +4,17 @@ import java.util.List;
 import java.util.Map;
 
 import static interviewer.inw.llm.JsonSchemas.array;
+import static interviewer.inw.llm.JsonSchemas.bool;
 import static interviewer.inw.llm.JsonSchemas.object;
 import static interviewer.inw.llm.JsonSchemas.oneOf;
 import static interviewer.inw.llm.JsonSchemas.props;
 import static interviewer.inw.llm.JsonSchemas.string;
 
 /**
- * JSON schema for a generated assessment. LM Studio turns it into a grammar, so the model can only
- * produce JSON of this exact shape (including exactly 10 questions). Property order matters.
+ * JSON schemas for generating an assessment: one for the multiple-choice questions, one for the coding questions
+ * and one for reviewing the multiple-choice questions. LM Studio turns a schema into a grammar, so the model can
+ * only produce JSON of that exact shape (including the number of questions). Property order matters: the model
+ * writes the fields in order, so it reasons before it answers.
  */
 final class AssessmentSchema {
 
@@ -44,7 +47,7 @@ final class AssessmentSchema {
      * can get stuck repeating itself (once it wrote "12345\n67890\n..." into a test input until the context was
      * full and the whole assessment was lost); the grammar then makes it close the string and carry on.
      */
-    /** Answer options, title, example input/output, a test input, an expected point. */
+    /** Answer options, title, example input/output, a test input. */
     static final int MAX_SHORT = 400;
     /** Story paragraphs, questions, explanations, the problem description and constraints. */
     static final int MAX_TEXT = 1200;
@@ -54,83 +57,129 @@ final class AssessmentSchema {
     private static final String SETTING = "Paragraph 1 of the story: the company, its product or system, "
             + "and your role in the team";
 
+    /** The mistake behind a wrong answer: shown to the candidate after submitting ("why not this answer"). */
+    static final int MAX_MISTAKE = 200;
+    /** What kind of answer all four options are; it only steers the model. */
+    static final int MAX_ANSWER_FORMAT = 120;
+    /** The reviewer's reasoning about one question. */
+    static final int MAX_REVIEW_REASONING = 300;
+
+    /** The letters the reviewer sees the options under (see {@code QuestionReviewer}). */
+    static final List<String> OPTION_LETTERS = List.of("A", "B", "C", "D");
+
+    // Written before the answers, so all four options answer the question in the same form.
+    private static final Map<String, Object> ANSWER_FORMAT = string("What every one of the four answers is, so they "
+            + "all answer this question in the same form: for example \"the printed output\", \"the line with the "
+            + "bug\", \"an HTTP status code\" or \"a statement about HashMap iteration order\"", 0, MAX_ANSWER_FORMAT);
+    // Written before the answers: the model works the answer out first instead of justifying a guess afterwards.
+    private static final Map<String, Object> EXPLANATION = text("Work out the correct answer step by step (trace the "
+            + "code when there is code) and say why it is right; never mention letters or positions");
     // The server shuffles correctAnswer and wrongAnswers into 4 options, so the model never has to pick an index.
     private static final Map<String, Object> CORRECT_ANSWER =
-            shortText("The single correct answer, without a letter prefix");
-    private static final Map<String, Object> WRONG_ANSWERS =
-            array(shortText("A plausible but definitely incorrect answer, without a letter prefix"), 3);
-    private static final Map<String, Object> EXPLANATION =
-            text("Why correctAnswer is right for this question; never mention letters or positions");
+            shortText("The single correct answer, in the answerFormat, without a letter prefix");
+    // Each wrong answer starts from a concrete misconception, so it is about this question and plausible.
+    private static final Map<String, Object> WRONG_ANSWERS = array(object(props(
+            "mistake", string("A specific, common misconception about this exact question, such as \"thinks == "
+                    + "compares the contents of two Strings\"", 0, MAX_MISTAKE),
+            "answer", shortText("The answer a candidate with that misconception would choose: in the answerFormat, "
+                    + "about as long as correctAnswer, without a letter prefix")
+    )), 3);
 
     /** The number of LeetCode-style coding questions; each has its own timed section. */
     static final int CODING_QUESTIONS = 2;
 
-    private static final Map<String, Object> SCHEMA = build();
+    private static final Map<String, Object> STORY_QUESTION = object(props(
+        "topic", oneOf(TOPICS, "The topic this question tests"),
+        // Three required paragraphs, so the grammar forces a full story before every question.
+        "scenario", story(SETTING,
+                "Paragraph 2: what happened, in order, with concrete details such as colleagues' names, "
+                        + "numbers and times",
+                "Paragraph 3: what you observed: logs, metrics or error messages (code goes in the "
+                        + "code field, not here)"),
+        "code", code("The Java code the story is about, with real line breaks and no markdown "
+                + "fences, or an empty string when the story has no code", 0),
+        "question", text("The question about the story, asked after it"),
+        "answerFormat", ANSWER_FORMAT,
+        "explanation", EXPLANATION,
+        "correctAnswer", CORRECT_ANSWER,
+        "wrongAnswers", WRONG_ANSWERS
+    ));
+
+    private static final Map<String, Object> CODE_QUESTION = object(props(
+        "topic", oneOf(TOPICS, "The topic this question tests"),
+        // Chosen before the question is written, so the model commits to the planned kind.
+        "kind", oneOf(CODE_KINDS, "The kind of question"),
+        "code", code("The complete code snippet (Java, or SQL for a database theme), with real line "
+                + "breaks and no markdown fences", MIN_CODE_LENGTH),
+        "question", text("A short question about the code above, without repeating the code"),
+        "answerFormat", ANSWER_FORMAT,
+        "explanation", EXPLANATION,
+        "correctAnswer", CORRECT_ANSWER,
+        "wrongAnswers", WRONG_ANSWERS
+    ));
+
+    private static final Map<String, Object> CONCEPT_QUESTION = object(props(
+        "topic", oneOf(TOPICS, "The topic this question tests"),
+        "kind", oneOf(CONCEPT_KINDS, "The kind of question"),
+        "question", text("A short, direct question without a story or code"),
+        "answerFormat", ANSWER_FORMAT,
+        "explanation", EXPLANATION,
+        "correctAnswer", CORRECT_ANSWER,
+        "wrongAnswers", WRONG_ANSWERS
+    ));
+
+    private static final Map<String, Object> CODING_QUESTION = object(props(
+        "title", shortText("Problem title"),
+        "description", text("The LeetCode-style problem statement: what the method receives and what it "
+                + "returns, without a story and without any input or output format"),
+        "parameterNames", array(shortText("A parameter name of the method, in order"), 1, 4),
+        "examples", array(object(props(
+                "input", shortText("One parameter per line, in LeetCode notation such as [2,7,11,15] "
+                        + "or \"abc\""),
+                "output", shortText("The returned value in LeetCode notation")
+        )), 2, 3),
+        "constraints", text("LeetCode-style constraints, one per line, such as 1 <= nums.length <= 10^4"),
+        "starterCode", code("class Solution with the one public method, whose body is only a TODO "
+                + "comment and a placeholder return value", 0),
+        // Written after the starter code, so the model only has to fill in the method. Never shown.
+        "referenceSolution", code("The same class Solution with the method correctly implemented", 0),
+        "harness", code("public class Main whose main method reads every parameter with Judge, calls "
+                + "new Solution() and prints the result with Judge.print", 0),
+        "testInputs", array(shortText("A small test input in the same format as the example inputs: "
+                + "one parameter per line"), 6, 8)
+    ));
 
     private AssessmentSchema() {
     }
 
-    static Map<String, Object> schema() {
-        return SCHEMA;
+    /** The schema for the multiple-choice questions; a group with no questions is left out. */
+    static Map<String, Object> multipleChoice(int storyQuestions, int codeQuestions, int conceptQuestions) {
+        Map<String, Object> groups = props();
+        if (storyQuestions > 0) {
+            groups.put("storyQuestions", array(STORY_QUESTION, storyQuestions));
+        }
+        if (codeQuestions > 0) {
+            groups.put("codeQuestions", array(CODE_QUESTION, codeQuestions));
+        }
+        if (conceptQuestions > 0) {
+            groups.put("conceptQuestions", array(CONCEPT_QUESTION, conceptQuestions));
+        }
+        return object(groups);
     }
 
-    private static Map<String, Object> build() {
-        return object(props(
-            "storyQuestions", array(object(props(
-                    "topic", oneOf(TOPICS, "The topic this question tests"),
-                    // Three required paragraphs, so the grammar forces a full story before every question.
-                    "scenario", story(SETTING,
-                            "Paragraph 2: what happened, in order, with concrete details such as colleagues' names, "
-                                    + "numbers and times",
-                            "Paragraph 3: what you observed: logs, metrics or error messages (code goes in the "
-                                    + "code field, not here)"),
-                    "code", code("The Java code the story is about, with real line breaks and no markdown "
-                            + "fences, or an empty string when the story has no code", 0),
-                    "question", text("The question about the story, asked after it"),
-                    "correctAnswer", CORRECT_ANSWER,
-                    "wrongAnswers", WRONG_ANSWERS,
-                    "explanation", EXPLANATION
-            )), STORY_QUESTIONS),
-            "codeQuestions", array(object(props(
-                    "topic", oneOf(TOPICS, "The topic this question tests"),
-                    // Chosen before the question is written, so the model commits to the planned kind.
-                    "kind", oneOf(CODE_KINDS, "The kind of question"),
-                    "code", code("The complete code snippet (Java, or SQL for a database theme), with real line "
-                            + "breaks and no markdown fences", MIN_CODE_LENGTH),
-                    "question", text("A short question about the code above, without repeating the code"),
-                    "correctAnswer", CORRECT_ANSWER,
-                    "wrongAnswers", WRONG_ANSWERS,
-                    "explanation", EXPLANATION
-            )), CODE_QUESTIONS),
-            "conceptQuestions", array(object(props(
-                    "topic", oneOf(TOPICS, "The topic this question tests"),
-                    "kind", oneOf(CONCEPT_KINDS, "The kind of question"),
-                    "question", text("A short, direct question without a story or code"),
-                    "correctAnswer", CORRECT_ANSWER,
-                    "wrongAnswers", WRONG_ANSWERS,
-                    "explanation", EXPLANATION
-            )), CONCEPT_QUESTIONS),
-            "codingQuestions", array(object(props(
-                    "title", shortText("Problem title"),
-                    "description", text("The LeetCode-style problem statement: what the method receives and what it "
-                            + "returns, without a story and without any input or output format"),
-                    "parameterNames", array(shortText("A parameter name of the method, in order"), 1, 4),
-                    "examples", array(object(props(
-                            "input", shortText("One parameter per line, in LeetCode notation such as [2,7,11,15] "
-                                    + "or \"abc\""),
-                            "output", shortText("The returned value in LeetCode notation")
-                    )), 2, 3),
-                    "constraints", text("LeetCode-style constraints, one per line, such as 1 <= nums.length <= 10^4"),
-                    "starterCode", code("class Solution with the one public method, whose body is only a TODO "
-                            + "comment and a placeholder return value", 0),
-                    // Written after the starter code, so the model only has to fill in the method. Never shown.
-                    "referenceSolution", code("The same class Solution with the method correctly implemented", 0),
-                    "harness", code("public class Main whose main method reads every parameter with Judge, calls "
-                            + "new Solution() and prints the result with Judge.print", 0),
-                    "testInputs", array(shortText("A small test input in the same format as the example inputs: "
-                            + "one parameter per line"), 6, 8)
-            )), CODING_QUESTIONS)
-        ));
+    /** The schema for the LeetCode-style coding questions. */
+    static Map<String, Object> coding(int codingQuestions) {
+        return object(props("codingQuestions", array(CODING_QUESTION, codingQuestions)));
+    }
+
+    /** The schema for a blind review of {@code questions} multiple-choice questions (see {@code QuestionReviewer}). */
+    static Map<String, Object> review(int questions) {
+        return object(props("reviews", array(object(props(
+                "reasoning", string("Solve the question yourself in at most two sentences", 0, MAX_REVIEW_REASONING),
+                "answer", oneOf(OPTION_LETTERS, "The letter of the option you think is correct"),
+                "unrelatedOptions", array(oneOf(OPTION_LETTERS, "An option that does not answer this question"), 0, 3),
+                "ambiguous", bool("True if an expert could defend more than one option as correct")
+        )), questions)));
     }
 
     /** A story told in three paragraphs; the server joins them (see {@code AssessmentGenerator.LlmStory}). */

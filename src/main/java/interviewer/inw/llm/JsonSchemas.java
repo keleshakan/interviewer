@@ -54,6 +54,10 @@ public final class JsonSchemas {
         return props("type", "string", "description", description, "minLength", minLength, "maxLength", maxLength);
     }
 
+    public static Map<String, Object> bool(String description) {
+        return props("type", "boolean", "description", description);
+    }
+
     /** A string restricted to the given values. */
     public static Map<String, Object> oneOf(List<String> values, String description) {
         return props("type", "string", "enum", values, "description", description);

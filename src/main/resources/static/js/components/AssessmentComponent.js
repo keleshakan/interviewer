@@ -113,6 +113,17 @@ const AssessmentComponent = {
                             <div v-if="result" class="feedback" :class="currentResult.correct ? 'feedback-correct' : 'feedback-wrong'">
                                 <strong>{{ currentResult.correct ? 'Correct' : 'Incorrect — the correct answer is ' + letters[currentResult.correctOptionIndex] }}</strong>
                                 <p>{{ currentResult.explanation }}</p>
+                                <div v-if="yourAnswerNote || otherOptionNotes.length" class="option-notes">
+                                    <p v-if="yourAnswerNote"><strong>Why not your answer:</strong> {{ yourAnswerNote }}</p>
+                                    <template v-if="otherOptionNotes.length">
+                                        <p class="option-notes-title">{{ yourAnswerNote ? 'Why the other wrong answers are wrong' : 'Why the other answers are wrong' }}</p>
+                                        <ul>
+                                            <li v-for="note in otherOptionNotes" :key="note.index">
+                                                <strong>{{ letters[note.index] }}.</strong> {{ note.text }}
+                                            </li>
+                                        </ul>
+                                    </template>
+                                </div>
                             </div>
 
                             <div v-if="confirmingAdvance" class="submit-confirm">
@@ -377,6 +388,21 @@ const AssessmentComponent = {
         },
         currentResult() {
             return this.result.multipleChoiceResults[this.mcIndex];
+        },
+        /** The mistake behind the wrong option the candidate picked; null when correct, unanswered or without a note. */
+        yourAnswerNote() {
+            const r = this.currentResult;
+            if (r.correct || r.yourAnswer == null || !r.optionNotes) return null;
+            return r.optionNotes[r.yourAnswer] || null;
+        },
+        /** The notes of the other wrong options, as { index, text }. */
+        otherOptionNotes() {
+            const r = this.currentResult;
+            if (!r.optionNotes) return [];
+            return r.optionNotes
+                .map((text, index) => ({ index, text }))
+                .filter(note => note.text && note.index !== r.correctOptionIndex
+                    && !(this.yourAnswerNote && note.index === r.yourAnswer));
         },
         answeredCount() {
             return this.mcAnswers.filter(a => a !== null).length;

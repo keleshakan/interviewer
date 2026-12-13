@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -200,6 +201,9 @@ class AssessmentControllerTest {
 
         // Question i has correct option i: answers 0, 0, 2 get questions 1 and 3 right.
         assertThat(result.correctCount()).isEqualTo(2);
+        // The notes on the wrong options are sent only now, with the correct answers.
+        assertThat(result.multipleChoiceResults().get(1).optionNotes())
+                .containsExactly("thinks A", null, "thinks C", "thinks D");
         assertThat(result.late()).isFalse();
         SectionSeconds expected = new SectionSeconds(8 * 60, 15 * 60, 4 * 60);
         assertThat(result.timeUsed()).isEqualTo(expected);
@@ -372,8 +376,10 @@ class AssessmentControllerTest {
 
     /** Question i has option i as its correct answer. */
     private static MultipleChoiceQuestion question(int correct) {
+        List<String> notes = new ArrayList<>(List.of("thinks A", "thinks B", "thinks C", "thinks D"));
+        notes.set(correct, null);
         return new MultipleChoiceQuestion("Topic " + correct, null, null, "Question " + correct,
-                List.of("A", "B", "C", "D"), correct, "Because.");
+                List.of("A", "B", "C", "D"), correct, "Because.", notes);
     }
 
     /** A clock the test moves forward by hand. */

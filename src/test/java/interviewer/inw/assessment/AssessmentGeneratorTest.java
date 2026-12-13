@@ -6,6 +6,7 @@ import interviewer.inw.assessment.AssessmentGenerator.LlmConceptQuestion;
 import interviewer.inw.assessment.AssessmentGenerator.LlmExample;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStory;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStoryQuestion;
+import interviewer.inw.assessment.AssessmentGenerator.LlmWrongAnswer;
 import interviewer.inw.assessment.GeneratedAssessment.CodingQuestion;
 import interviewer.inw.assessment.GeneratedAssessment.Example;
 import interviewer.inw.assessment.GeneratedAssessment.TestCase;
@@ -17,7 +18,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Building the hidden tests of a coding question from its reference solution (no LLM involved). */
+/** Building the questions from the model's output: hidden tests, schemas, mixing and shuffling (no LLM involved). */
 class AssessmentGeneratorTest {
 
     /** The reference solution: only class Solution, as the candidate writes it. */
@@ -40,7 +41,7 @@ class AssessmentGeneratorTest {
             }
             """;
 
-    private final AssessmentGenerator generator = new AssessmentGenerator(null, new CodeRunner());
+    private final AssessmentGenerator generator = new AssessmentGenerator(null, new CodeRunner(), false);
 
     @Test
     void expectedOutputsComeFromRunningTheReferenceSolution() {
@@ -110,13 +111,17 @@ class AssessmentGeneratorTest {
         String json = """
                 {"topic": "Concurrency",
                  "scenario": {"setting": "You work at a bank.", "situation": "Payments got lost.", "details": "Logs."},
-                 "code": "", "question": "Why?", "correctAnswer": "A race", "wrongAnswers": ["B", "C", "D"],
-                 "explanation": "E"}
+                 "code": "", "question": "Why?", "answerFormat": "a cause", "explanation": "E",
+                 "correctAnswer": "A race",
+                 "wrongAnswers": [{"mistake": "m1", "answer": "B"}, {"mistake": "m2", "answer": "C"},
+                                  {"mistake": "m3", "answer": "D"}]}
                 """;
         LlmStoryQuestion question = JsonMapper.builder().build().readValue(json, LlmStoryQuestion.class);
 
         assertThat(LlmStory.text(question.scenario()))
                 .isEqualTo("You work at a bank.\n\nPayments got lost.\n\nLogs.");
+        assertThat(question.wrongAnswers()).containsExactly(new LlmWrongAnswer("m1", "B"),
+                new LlmWrongAnswer("m2", "C"), new LlmWrongAnswer("m3", "D"));
     }
 
     @Test
@@ -124,8 +129,10 @@ class AssessmentGeneratorTest {
         String json = """
                 {"topic": "Collections", "kind": "predict the output",
                  "code": "List<Integer> xs = new ArrayList<>();\\nfor (int i = 0; i < 3; i++) {\\n    xs.add(i);\\n}\\nSystem.out.println(xs);",
-                 "question": "What does this code print?", "correctAnswer": "[0, 1, 2]",
-                 "wrongAnswers": ["[1, 2, 3]", "[0, 1]", "3"], "explanation": "E"}
+                 "question": "What does this code print?", "answerFormat": "the printed output", "explanation": "E",
+                 "correctAnswer": "[0, 1, 2]",
+                 "wrongAnswers": [{"mistake": "m", "answer": "[1, 2, 3]"}, {"mistake": "m", "answer": "[0, 1]"},
+                                  {"mistake": "m", "answer": "3"}]}
                 """;
         LlmCodeQuestion question = JsonMapper.builder().build().readValue(json, LlmCodeQuestion.class);
 
@@ -142,27 +149,59 @@ class AssessmentGeneratorTest {
     }
 
     @Test
-    void theSchemaRequiresCodeForCodeQuestionsOnly() {
-        String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.schema());
+    void theModelReasonsBeforeItAnswersAndWritesEachWrongAnswerFromAMistake() {
+        String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.multipleChoice(5, 3, 2));
 
         // "required" lists the properties in order, and property order is generation order.
         assertThat(schema)
-                .contains("\"required\":[\"storyQuestions\",\"codeQuestions\",\"conceptQuestions\","
-                        + "\"codingQuestions\"]")
-                .contains("\"required\":[\"topic\",\"scenario\",\"code\",\"question\",\"correctAnswer\","
-                        + "\"wrongAnswers\",\"explanation\"]")
-                .contains("\"required\":[\"topic\",\"kind\",\"code\",\"question\",\"correctAnswer\","
-                        + "\"wrongAnswers\",\"explanation\"]")
-                .contains("\"required\":[\"topic\",\"kind\",\"question\",\"correctAnswer\",\"wrongAnswers\","
-                        + "\"explanation\"]")
-                .contains("\"required\":[\"setting\",\"situation\",\"details\"]");
+                .contains("\"required\":[\"storyQuestions\",\"codeQuestions\",\"conceptQuestions\"]")
+                .contains("\"required\":[\"topic\",\"scenario\",\"code\",\"question\",\"answerFormat\","
+                        + "\"explanation\",\"correctAnswer\",\"wrongAnswers\"]")
+                .contains("\"required\":[\"topic\",\"kind\",\"code\",\"question\",\"answerFormat\","
+                        + "\"explanation\",\"correctAnswer\",\"wrongAnswers\"]")
+                .contains("\"required\":[\"topic\",\"kind\",\"question\",\"answerFormat\",\"explanation\","
+                        + "\"correctAnswer\",\"wrongAnswers\"]")
+                .contains("\"required\":[\"mistake\",\"answer\"]")
+                .contains("\"required\":[\"setting\",\"situation\",\"details\"]")
+                .doesNotContain("codingQuestions");
         // Only the code questions' snippet has a minimum length.
         assertThat(schema.split("\"minLength\":" + AssessmentSchema.MIN_CODE_LENGTH).length - 1).isEqualTo(1);
-        // Only the story questions have a story; the LeetCode-style coding questions have none.
         assertThat(schema.split("\"setting\":").length - 1).isEqualTo(1);
+    }
+
+    @Test
+    void aRewriteAsksOnlyForTheGroupsItNeeds() {
+        String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.multipleChoice(0, 1, 0));
+
+        assertThat(schema).contains("\"required\":[\"codeQuestions\"]")
+                .contains("\"minItems\":1,\"maxItems\":1")
+                .doesNotContain("storyQuestions").doesNotContain("conceptQuestions");
+    }
+
+    @Test
+    void theCodingSchemaHasNoStory() {
+        String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.coding(2));
+
         assertThat(schema).contains("\"required\":[\"title\",\"description\",\"parameterNames\",\"examples\","
                 + "\"constraints\",\"starterCode\",\"referenceSolution\",\"harness\",\"testInputs\"]");
-        assertThat(schema).doesNotContain("classicQuestion").doesNotContain("expectedPoints");
+        assertThat(schema).doesNotContain("\"setting\":").doesNotContain("classicQuestion")
+                .doesNotContain("storyQuestions");
+    }
+
+    @Test
+    void eachOptionKeepsTheNoteOfItsMistakeAndTheCorrectOneHasNone() {
+        for (int run = 0; run < 20; run++) {
+            GeneratedAssessment.MultipleChoiceQuestion q = AssessmentGenerator.shuffleOptions(
+                    List.of(story("Q").toMultipleChoice())).getFirst();
+
+            assertThat(q.options()).containsExactlyInAnyOrder("A", "B", "C", "D");
+            assertThat(q.options().get(q.correctOptionIndex())).isEqualTo("A");
+            assertThat(q.optionNotes()).hasSize(4);
+            for (int i = 0; i < 4; i++) {
+                String option = q.options().get(i);
+                assertThat(q.optionNotes().get(i)).isEqualTo(option.equals("A") ? null : "thinks " + option);
+            }
+        }
     }
 
     @Test
@@ -196,17 +235,20 @@ class AssessmentGeneratorTest {
 
     private static LlmCodeQuestion code(String question) {
         return new LlmCodeQuestion("Java Language", "predict the output", "int x = 1;\nSystem.out.println(x);",
-                question, "A", List.of("B", "C", "D"), "E");
+                question, "the printed output", "E", "A", WRONG);
     }
 
     private static LlmConceptQuestion concept(String question) {
-        return new LlmConceptQuestion("Collections", "concept check", question, "A", List.of("B", "C", "D"), "E");
+        return new LlmConceptQuestion("Collections", "concept check", question, "a statement", "E", "A", WRONG);
     }
 
     private static LlmStoryQuestion story(String question) {
         return new LlmStoryQuestion("Concurrency", new LlmStory("Setting.", "Situation.", "Details."), "", question,
-                "A", List.of("B", "C", "D"), "E");
+                "a cause", "E", "A", WRONG);
     }
+
+    private static final List<LlmWrongAnswer> WRONG = List.of(new LlmWrongAnswer("thinks B", "B"),
+            new LlmWrongAnswer("thinks C", "C"), new LlmWrongAnswer("thinks D", "D"));
 
     private static LlmCodingQuestion coding(List<LlmExample> examples, String reference, List<String> testInputs) {
         return new LlmCodingQuestion("Divide", "Return a divided by b.", List.of("a", "b"), examples,

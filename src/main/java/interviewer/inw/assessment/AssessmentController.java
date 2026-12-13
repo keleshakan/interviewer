@@ -188,7 +188,8 @@ public class AssessmentController {
             if (isCorrect) {
                 correct++;
             }
-            results.add(new QuestionResult(answer, q.correctOptionIndex(), isCorrect, q.explanation()));
+            results.add(new QuestionResult(answer, q.correctOptionIndex(), isCorrect, q.explanation(),
+                    q.optionNotes()));
             graded.add(new GradedQuestion(q, answer, isCorrect));
         }
 
@@ -362,7 +363,9 @@ public class AssessmentController {
     public record FocusRequest(String assessmentId, String state) {
     }
 
-    public record QuestionResult(Integer yourAnswer, int correctOptionIndex, boolean correct, String explanation) {
+    /** @param optionNotes the mistake behind each wrong option, in option order; null for the correct one */
+    public record QuestionResult(Integer yourAnswer, int correctOptionIndex, boolean correct, String explanation,
+                                 List<String> optionNotes) {
     }
 
     /**

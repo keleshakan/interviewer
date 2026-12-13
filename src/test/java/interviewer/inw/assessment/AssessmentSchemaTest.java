@@ -14,21 +14,23 @@ class AssessmentSchemaTest {
     @Test
     void everyFreeTextStringHasAnUpperBound() {
         List<String> unbounded = new ArrayList<>();
-        collectUnboundedStrings(AssessmentSchema.schema(), "$", unbounded);
+        collectUnboundedStrings(AssessmentSchema.multipleChoice(5, 3, 2), "$", unbounded);
+        collectUnboundedStrings(AssessmentSchema.coding(2), "$", unbounded);
+        collectUnboundedStrings(AssessmentSchema.review(10), "$", unbounded);
         assertThat(unbounded).isEmpty();
     }
 
     @Test
     void thereAreExactlyTwoCodingQuestionsAndNoClassicQuestion() {
-        Map<String, Object> coding = property(AssessmentSchema.schema(), "codingQuestions");
+        Map<String, Object> coding = property(AssessmentSchema.coding(2), "codingQuestions");
         assertThat(coding.get("minItems")).isEqualTo(2);
         assertThat(coding.get("maxItems")).isEqualTo(2);
-        assertThat(property(AssessmentSchema.schema(), "classicQuestion")).isNull();
+        assertThat(property(AssessmentSchema.coding(2), "classicQuestion")).isNull();
     }
 
     @Test
     void codeQuestionsStillRequireASnippet() {
-        Map<String, Object> codeQuestions = property(AssessmentSchema.schema(), "codeQuestions");
+        Map<String, Object> codeQuestions = property(AssessmentSchema.multipleChoice(5, 3, 2), "codeQuestions");
         Map<String, Object> code = property(items(codeQuestions), "code");
         assertThat(code.get("minLength")).isEqualTo(AssessmentSchema.MIN_CODE_LENGTH);
         assertThat((Integer) code.get("maxLength")).isGreaterThan(AssessmentSchema.MIN_CODE_LENGTH);

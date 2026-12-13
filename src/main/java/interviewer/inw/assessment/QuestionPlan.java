@@ -114,31 +114,62 @@ record QuestionPlan(
         return new QuestionPlan(storyQuestions, List.copyOf(codeQuestions), conceptQuestions, codingQuestions);
     }
 
-    /** The plan as prompt text. */
+    /** The whole plan as prompt text (for the log). */
     String describe() {
-        StringBuilder text = new StringBuilder("storyQuestions, in this order:\n");
-        for (int i = 0; i < storyQuestions.size(); i++) {
-            StoryQuestion q = storyQuestions.get(i);
-            text.append(i + 1).append(". Topic: ").append(q.topic()).append(". ").append(q.story().describe()).append('\n');
+        return describeMultipleChoice() + describeCoding();
+    }
+
+    /** The multiple-choice part of the plan as prompt text. */
+    String describeMultipleChoice() {
+        return describeMultipleChoice(indexes(storyQuestions), indexes(codeQuestions), indexes(conceptQuestions));
+    }
+
+    /**
+     * Only the given multiple-choice questions (0-based indexes within each group), numbered from 1 within each
+     * group; a group without questions is left out. Used to rewrite single questions.
+     */
+    String describeMultipleChoice(List<Integer> stories, List<Integer> code, List<Integer> concepts) {
+        StringBuilder text = new StringBuilder();
+        if (!stories.isEmpty()) {
+            text.append("storyQuestions, in this order:\n");
+            for (int n = 0; n < stories.size(); n++) {
+                StoryQuestion q = storyQuestions.get(stories.get(n));
+                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". ").append(q.story().describe())
+                        .append('\n');
+            }
         }
-        text.append("codeQuestions, in this order:\n");
-        for (int i = 0; i < codeQuestions.size(); i++) {
-            CodeQuestion q = codeQuestions.get(i);
-            text.append(i + 1).append(". Topic: ").append(q.topic()).append(". Kind: ").append(q.kind())
-                    .append(". The snippet is built around: ").append(q.theme()).append(".\n");
+        if (!code.isEmpty()) {
+            text.append("codeQuestions, in this order:\n");
+            for (int n = 0; n < code.size(); n++) {
+                CodeQuestion q = codeQuestions.get(code.get(n));
+                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". Kind: ").append(q.kind())
+                        .append(". The snippet is built around: ").append(q.theme()).append(".\n");
+            }
         }
-        text.append("conceptQuestions, in this order:\n");
-        for (int i = 0; i < conceptQuestions.size(); i++) {
-            ConceptQuestion q = conceptQuestions.get(i);
-            text.append(i + 1).append(". Topic: ").append(q.topic()).append(". Kind: ").append(q.kind()).append(".\n");
+        if (!concepts.isEmpty()) {
+            text.append("conceptQuestions, in this order:\n");
+            for (int n = 0; n < concepts.size(); n++) {
+                ConceptQuestion q = conceptQuestions.get(concepts.get(n));
+                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". Kind: ").append(q.kind())
+                        .append(".\n");
+            }
         }
-        text.append("codingQuestions, in this order:\n");
+        return text.toString();
+    }
+
+    /** The coding part of the plan as prompt text. */
+    String describeCoding() {
+        StringBuilder text = new StringBuilder("codingQuestions, in this order:\n");
         for (int i = 0; i < codingQuestions.size(); i++) {
             CodingPlan q = codingQuestions.get(i);
             text.append(i + 1).append(". An original ").append(q.difficulty())
                     .append(" LeetCode-style problem whose solution uses ").append(q.pattern()).append(".\n");
         }
         return text.toString();
+    }
+
+    private static List<Integer> indexes(List<?> list) {
+        return IntStream.range(0, list.size()).boxed().toList();
     }
 
     private static <T> List<T> shuffled(List<T> values, Random random) {

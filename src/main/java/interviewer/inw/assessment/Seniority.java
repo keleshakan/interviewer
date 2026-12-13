@@ -1,8 +1,11 @@
 package interviewer.inw.assessment;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 public enum Seniority {
     JUNIOR("junior", "Junior", "0-2 years of experience. Focus on fundamentals, basic data structures and simple algorithms.",
@@ -58,6 +61,9 @@ public enum Seniority {
               algorithm and careful edge-case handling; constraints up to 10^5 or more rule out a naive solution.
             """);
 
+    /** The guidance bullet for the coding questions; every other bullet is about the multiple-choice questions. */
+    private static final String CODING_BULLET = "- Coding:";
+
     private final String value;
     private final String label;
     private final String description;
@@ -110,5 +116,28 @@ public enum Seniority {
     /** Level-specific difficulty instructions for the LLM prompt. */
     public String guidance() {
         return guidance;
+    }
+
+    /** The guidance for the multiple-choice questions: every bullet except the coding one. */
+    public String multipleChoiceGuidance() {
+        return bullets().stream().filter(b -> !b.startsWith(CODING_BULLET)).collect(Collectors.joining());
+    }
+
+    /** The guidance for the coding questions: only the coding bullet. */
+    public String codingGuidance() {
+        return bullets().stream().filter(b -> b.startsWith(CODING_BULLET)).collect(Collectors.joining());
+    }
+
+    /** The guidance split into its bullets (a bullet starts with "- " and runs over its indented lines). */
+    private List<String> bullets() {
+        List<String> bullets = new ArrayList<>();
+        for (String line : guidance.lines().toList()) {
+            if (line.startsWith("- ") || bullets.isEmpty()) {
+                bullets.add(line + "\n");
+            } else {
+                bullets.set(bullets.size() - 1, bullets.getLast() + line + "\n");
+            }
+        }
+        return bullets;
     }
 }

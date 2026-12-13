@@ -727,6 +727,25 @@ form h2 {
     color: inherit;
 }
 
+.option-notes {
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+.option-notes-title {
+    font-weight: 600;
+}
+
+.option-notes ul {
+    margin: 0.35rem 0 0;
+    padding-left: 1.25rem;
+}
+
+.option-notes li {
+    margin-top: 0.25rem;
+}
+
 .feedback-correct {
     border-color: #bbf7d0;
     background: #dcfce7;
