@@ -36,8 +36,8 @@ defines the `Clock` bean (`Clock.systemUTC()`).
 
 | Package | Owns | Main classes |
 |---|---|---|
-| `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (create, advance, submit, time limits; holds `StoredAssessment` in the session), `AssessmentGenerator` (prompt, validation, option shuffling, builds hidden tests), `AssessmentSchema` (JSON schemas for the multiple-choice, coding and review calls, question counts, fixed `TOPICS`), `QuestionKinds` (the kinds of questions and their instructions), `MultipleChoiceChecks` (rule checks of a question), `QuestionReviewer` (blind review by the model), `QuestionPlan` (random topics, kinds, story settings, coding patterns), `CodeThemes` (per-level code-snippet themes), `CodingPatterns` (per-level LeetCode difficulty and algorithm patterns), `GeneratedAssessment` (server-side model incl. secrets), `Seniority` (levels, production time limits, prompt guidance), `Section` (mc / coding / coding2), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
-| `grading` | Grading coding answers, running code, polling endpoint | `GradingService` (single-thread background executor), `CodeRunner` (compile + run in child JVMs), `JudgeProgram` (assembles `Solution` + hidden harness + `Judge` helper from `resources/judge/Judge.java.txt`), `GradingScores` (score formulas), `EvaluationView` (what the browser sees), `GradingController`, `GradingCleanup` (marks interrupted grading FAILED at startup) |
+| `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (start, advance, submit, time limits; holds `StoredAssessment` in the session), `GenerationJobs` (background generation: one thread, queue of 4, jobs in memory, expiry 30 min after finishing), `GenerationJob` (one job's state, synchronized), `GenerationController` (`/api/assessment/generation`; the session holds only the job id `generationJob`), `GenerationStatus` (what the page polls), `GenerationStage` (the six stages and their labels), `GenerationProgress` (stage callback), `GenerationCancelledException`, `AssessmentGenerator` (prompt, validation, option shuffling, builds hidden tests), `AssessmentSchema` (JSON schemas for the multiple-choice, coding and review calls, question counts, fixed `TOPICS`), `QuestionKinds` (the kinds of questions and their instructions), `MultipleChoiceChecks` (rule checks of a question), `SnippetProgram` (turns a code question's snippet into a runnable program, reads what an answer claims; pure), `SnippetVerifier` (runs the snippet through `CodeRunner` and gives a MATCH / MISMATCH / SKIPPED verdict on the answer key), `QuestionReviewer` (blind review by the model), `QuestionPlan` (random topics, kinds, story settings, coding patterns), `CodeThemes` (per-level code-snippet themes), `CodingPatterns` (per-level LeetCode difficulty and algorithm patterns), `GeneratedAssessment` (server-side model incl. secrets), `Seniority` (levels, production time limits, prompt guidance), `Section` (mc / coding / coding2), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
+| `grading` | Grading coding answers, running code, polling endpoint | `GradingService` (single-thread background executor), `CodeRunner` (compile locally with `--release 21`, then run each input through a `Sandbox`), `Sandbox` (package-private: how a run starts) with `LocalSandbox` (child JVM with limits) and `DockerSandbox` (throw-away container, optional), `SourceGuard` (static screen of untrusted source for blocked APIs), `JudgeProgram` (assembles `Solution` + hidden harness + `Judge` helper from `resources/judge/Judge.java.txt`), `GradingScores` (score formulas), `EvaluationView` (what the browser sees), `GradingController`, `GradingCleanup` (marks interrupted grading FAILED at startup) |
 | `learning` | Persisted results and the "Learn from Mistakes" overview | Entities `AssessmentResult`, `QuestionAttempt`, `AnswerEvaluation`; repositories `AssessmentResultRepository`, `QuestionAttemptRepository`, `AnswerEvaluationRepository`; `LearningService`, `LearningController`, `LearningOverview`; `SectionSeconds`, `FocusLoss`, `AssessmentPoints` (points out of 100), `GradedQuestion`, enums `AnswerType`, `GradingStatus` |
 | `llm` | The only way to call the model | `LlmClient` (`Prompt` record, one request at a time, JSON-schema output), `JsonSchemas` (schema builder helpers), `LlmException` (message is safe to show users) |
 | `user` | Users and registration | `User` entity, `UserRepository`, `UserService` (also the `UserDetailsService`) |
@@ -67,9 +67,22 @@ section 12).
 
 1. `SeniorityComponent` shows the levels and their time limits (`GET /api/assessment/time-limits`) and routes to
    `/interview/assessment?level=...`.
-2. `AssessmentComponent` calls `POST /api/assessment?level=...`. The request blocks until generation finishes
-   (minutes on a local model).
-3. `AssessmentGenerator.generate`:
+2. `AssessmentComponent` starts a job with `POST /api/assessment/generation?level=...`. The server first checks
+   LM Studio (`LlmClient.checkAvailable`: `GET {base}/models`, 3 s connect / 5 s read, outside the LLM semaphore;
+   502 when unreachable, the model is missing or the answer is unreadable), then queues the job on `GenerationJobs`'
+   single thread (202; 200 when the session's job of the same level is resumed; 409 with `level` when a QUEUED or
+   RUNNING job of another level exists; 503 when 1 running + 4 waiting). The page polls
+   `GET /api/assessment/generation` every 2 s (`GenerationStatus`: status, stages, current stage label, seconds since
+   creation, `typicalSeconds` = mean run time of the last 5 successful jobs of the level without queue time, queue
+   position, `modelBusy` while grading is queued or running, failure message) and can cancel with `DELETE` (a queued
+   job is removed; a running one is interrupted and stays `CANCELLED` until it expires). On `DONE` the page calls
+   `POST /api/assessment/start`.
+3. `AssessmentGenerator.generate(level, progress)` runs on the job thread and reports each stage
+   (`WRITING_QUESTIONS`, `CHECKING_QUESTIONS`, `REVIEWING` if enabled, `REWRITING` if called, `WRITING_CODING`,
+   `TESTING_CODING`); a stage not reached is `skipped`. After a cancel the next report throws
+   `GenerationCancelledException`, and the interrupt ends a waiting or running model call; the catches around the
+   review, the rewrite and the reference run let a cancel or an interrupt through. `LlmException` (including
+   `AssessmentGenerationException`) makes the job `FAILED` with its message; anything else `FAILED` with a generic one.
    - `QuestionPlan.random` picks a distinct topic per question (from `AssessmentSchema.TOPICS`), question kinds,
      code themes (`CodeThemes.forLevel`), story setting/role/opening, and the coding questions' difficulty and two different
      algorithm patterns (`CodingPatterns`).
@@ -82,7 +95,17 @@ section 12).
      positions, no correct answer that gives itself away by length, code present) and its soft problems, which only
      cost a rewrite: a question that asks what is wrong against its kind, and (except code questions) one whose
      correct answer uses the question's words while at least two wrong answers share no word with the question or
-     the correct answer. Then, if `assessment.review.enabled`, `QuestionReviewer` makes one call (temperature 0)
+     the correct answer. Run check (always on, no model call): for code questions whose *planned* kind is
+     predict the output, trace a value or compile or run outcome, `SnippetVerifier` builds a program
+     (`SnippetProgram.build`: screened by `SourceGuard`; SQL, non-`java.` imports, library annotations, or a type or
+     method without `main` give no program; statements are wrapped in a `Main`), skips nondeterministic snippets
+     (threads, randomness, time, `Set.of`/`Map.of`, `assert`, `args`) and hedged keys, runs it twice and compares
+     the result with the key and the wrong answers. Only strong evidence gives MISMATCH: compile errors that our
+     wrapping can cause, "it compiles" for wrapped statements, a superclass of the thrown exception, descriptive
+     answers and, for trace a value, a printed value the question does not name are all SKIPPED. A MISMATCH is a
+     rule problem: rewritten first, and a rewrite must pass the run check too. If it still mismatches, a wrong
+     answer that equals the real result is swapped in as the key (explanation "Running this code prints: X.");
+     otherwise `AssessmentGenerationException`. Cost about 2 s per snippet. Then, if `assessment.review.enabled`, `QuestionReviewer` makes one call (temperature 0)
      in which the model solves all 10 blind and names unrelated options, easy-to-guess (`giveaway`) and ambiguous
      questions. Up to `MAX_REWRITES` = 4 questions (rule
      failures first) are rewritten in one more call, with their plan entries and problems; a new version is used
@@ -99,9 +122,10 @@ section 12).
      harness)` on the examples and inputs, and its output becomes the expected output. Fewer than 3 usable tests, or
      fewer than 2 distinct outputs, means no tests: the coding answer is then judged by the AI review alone. Example
      outputs are corrected from the reference run; examples the reference fails on are dropped.
-4. The controller stores a `StoredAssessment` (id, level, limits, full `GeneratedAssessment`, current section,
+4. `POST /api/assessment/start` claims the `DONE` job's result once (404 without a job; 409 while not ready, with the
+   failure message, or when cancelled), removes `generationJob` from the session and stores a `StoredAssessment` (id, level, limits, full `GeneratedAssessment`, current section,
    section start) in the HTTP session under `currentAssessment` and returns an `AssessmentView` without correct
-   answers, explanations, reference solution or tests. The clock starts only now, after generation.
+   answers, explanations, reference solution or tests. The clock starts only now, at `start`, not when the job finished.
 5. LLM failures surface as 502 with `{"message": ...}` (`@ExceptionHandler(LlmException.class)`).
 
 ### 4.3 Timed sections: create, advance, submit
@@ -111,7 +135,7 @@ cannot be reopened.
 
 | Step | Request | Server behaviour |
 |---|---|---|
-| Create | `POST /api/assessment?level=` | Section `mc` starts at `clock.instant()`. Response includes `timing`. |
+| Start | `POST /api/assessment/start` (after a generation job is `DONE`) | Section `mc` starts at `clock.instant()`. Response includes `timing`. |
 | Advance | `POST /api/assessment/advance` `{assessmentId, section, multipleChoiceAnswers, codingAnswer}` | `section` must equal the current one (else 409). Stores that section's answers as final, records seconds used, starts the next section's clock. `coding2` cannot be advanced (409). |
 | Submit | `POST /api/assessment/submit` `{assessmentId, codingAnswer}` (the second coding answer) | Only in section `coding2` (else 409). Scores multiple choice, saves the result, removes the session entry, starts background grading. |
 | Focus | `POST /api/assessment/focus` `{assessmentId, state}` | Sent by the page each time the candidate leaves it (`left`: another tab, window or application) and comes back (`back`). The server counts leaves and measures time away; kept in its own session attribute `assessmentFocus`. The second leave (`MAX_LEAVES`) ends the assessment: the page sends its answers to `POST /api/assessment/end`. |
@@ -125,7 +149,7 @@ Rules, all enforced on the server in `AssessmentController`:
 - **Late answers**: after deadline + grace, the section still ends, but its answers are discarded (multiple choice
   becomes all unanswered, a coding answer becomes empty) and the response has `late: true`.
 - **Time used** per section is capped at the limit (grace does not count) and stored as `SectionSeconds`.
-- **Replaced assessments**: a new `POST /api/assessment` (refresh, other tab) replaces the session entry; requests
+- **Replaced assessments**: a new `POST /api/assessment/start` replaces the session entry; requests
   with an old `assessmentId` get 409.
 - **Timing in responses**: `TimingView {section, deadline (epoch ms), serverNow (epoch ms), limits}`. The browser
   computes `clockOffset = serverNow - Date.now()` so a wrong local clock does not change the countdown, ticks every
@@ -143,9 +167,15 @@ Rules, all enforced on the server in `AssessmentController`:
    removed and `GradingService.gradeInBackground(resultId, assessment)` is called; it grades them one after the
    other, each against its own question. The coding questions (with their tests) are passed in memory; it is not stored in the database.
 2. `GradingService` uses one daemon thread with a queue of 20. A full queue marks the evaluations `FAILED`.
-3. Coding: empty or unchanged starter code scores 0. Otherwise the candidate's `Solution` is assembled with the
-   hidden harness (`JudgeProgram`) and the hidden tests run in `CodeRunner` (one child JVM per
-   input, 4 s timeout, `-Xmx128m`, 64 KB output cap, almost empty environment, at most 2 concurrent runs). The model
+3. Coding: empty or unchanged starter code scores 0. Otherwise the candidate's code is first screened by
+   `SourceGuard`; if it uses a blocked API, the tests are not run (0 of N, the summary names the API) and the review
+   still runs. Else the `Solution` is assembled with the
+   hidden harness (`JudgeProgram`) and the hidden tests run in `CodeRunner` (one run per input, at most 2 concurrent
+   runs, 64 KB output cap, almost empty environment). Local sandbox: a child JVM, 4 s timeout, `-Xmx128m -Xss4m
+   -XX:MaxMetaspaceSize=64m -XX:ActiveProcessorCount=1 -XX:TieredStopAtLevel=1 -XX:+ExitOnOutOfMemoryError
+   -Djava.awt.headless=true`, fixed encoding and locale. Docker sandbox (when enabled and Docker answers): the same
+   JVM flags in a container per run, 10 s timeout. Docker exit codes 125-127 are infrastructure failures: they throw,
+   so grading ends `FAILED` instead of scoring a crash. The model
    then reviews the code (quality 0-10). Score = 80 x passed/total + 2 x quality; without tests, quality x 10; if
    the review fails but tests ran, tests only. Feedback says how tests failed, never which inputs.
 4. Older results may have a `CLASSIC` evaluation from when there was a classic question; it is ignored.
@@ -178,7 +208,10 @@ CSRF is disabled for `/api/**`.
 | GET | `/api/auth/user` | Current user `{authenticated, username}`. Not used by the frontend today. | Public |
 | POST | `/api/auth/logout` | Invalidate the session. | Public |
 | GET | `/api/assessment/time-limits` | Effective limits per level in seconds, `{junior: {multipleChoice, coding, secondCoding}, ...}`. | Signed in |
-| POST | `/api/assessment?level={junior\|mid\|senior}` | Generate an assessment, start the `mc` section. 400 unknown level, 502 LLM failure. | Signed in |
+| POST | `/api/assessment/generation?level={junior\|mid\|senior}` | Start (202) or resume (200) preparing an assessment; returns `GenerationStatus`. 400 unknown level, 409 `{message, level}` another level in progress, 502 LM Studio unreachable or model missing, 503 queue full. | Signed in |
+| GET | `/api/assessment/generation` | `GenerationStatus` of the session's job. 404 none. | Signed in |
+| DELETE | `/api/assessment/generation` | Cancel the session's job and forget it. 204; 404 none. | Signed in |
+| POST | `/api/assessment/start` | Hand out the prepared assessment and start the `mc` section (`AssessmentView`). 404 no job; 409 not ready, failed or cancelled. | Signed in |
 | POST | `/api/assessment/advance` | End `mc` or `coding`, start the next section. Returns `{timing, late}`. 409 on state conflicts. | Signed in |
 | GET | `/api/assessment/timing?assessmentId=` | The current section's `timing`, read-only. Called every 5 minutes during a section to keep the session alive. 409 if no such active assessment. | Signed in |
 | POST | `/api/assessment/submit` | Submit the second coding answer and finish. Returns `{resultId, correctCount, totalCount, multipleChoiceResults, timeUsed, limits, late, focusLoss, points, endedByLeaving}` (`points`: multiple-choice points and the maximums). 409 on state conflicts. | Signed in |
@@ -221,10 +254,18 @@ points of a submitted assessment (held in memory until grading ends).
   - `SeniorityComponent.js`: `SENIORITY_LEVELS`, `loadTimeLimits()`, `limitMinutes()` (used by `AssessmentComponent`).
   - `LearningComponent.js`: `TOPIC_STATUS_LABELS` (used by `DashboardComponent`).
   - `AssessmentComponent.js`: polling and timer constants, `formatSeconds()`.
+  - `CodeEditor.js`: the `CodeEditor` component (textarea plus line-number gutter, used with `v-model`) and its
+    `EDITOR_*` constants.
 - **Script load order matters** (current order): `AppNavbar`, `LoginComponent`, `RegisterComponent`,
-  `LearningComponent`, `DashboardComponent`, `SeniorityComponent`, `AssessmentComponent`, `SettingsComponent`.
-  `AppNavbar` must precede every page that uses it; a file defining a global must precede its users when the global
-  is read at load time.
+  `LearningComponent`, `DashboardComponent`, `SeniorityComponent`, `CodeEditor`, `AssessmentComponent`,
+  `SettingsComponent`. `AppNavbar` must precede every page that uses it; a file defining a global must precede its
+  users when the global is read at load time (`CodeEditor` is registered in `AssessmentComponent.components`).
+- **Keyboard and screen readers.** `CodeEditor` intercepts Tab (indent), Shift+Tab, Enter, brackets and quotes;
+  Esc, then Tab leaves it (WCAG 2.1.2); read-only intercepts nothing. `AssessmentComponent` adds one `keydown`
+  listener on `document` in `mounted` (removed in `unmounted`) for the multiple-choice shortcuts (A-D, 1-4, Enter);
+  it ignores text fields, modifier keys and open dialogs. Time warnings (5 and 1 minute, once per section) go to a
+  single visually hidden `aria-live="assertive"` region rendered for the whole page. Level cards are native radio
+  inputs in a `fieldset`. The `.sr-only` class in `style.css` hides content visually only.
 - **Routing.** `createWebHistory`. Routes: `/` -> `/dashboard`, `/login`, `/register`, `/dashboard`,
   `/interview/seniority`, `/interview/assessment` (query `level`), `/settings`, `/learn`. `meta.requiresAuth`
   plus the `localStorage` guard.
@@ -240,6 +281,13 @@ points of a submitted assessment (held in memory until grading ends).
   quote hidden inputs (only the model sees those). `AssessmentView`, `CodingQuestionView`,
   `EvaluationView` and `LearningOverview` are the filtered shapes. Candidate code runs with an empty environment so
   it cannot read secrets such as `LLM_API_KEY`.
+- **Untrusted code** (candidate code, the model's reference solution and harness) is screened by
+  `SourceGuard.violation` before it is compiled: processes, `System.exit`/`halt`, network, files (including a file
+  name passed to `PrintWriter`/`PrintStream`/`Formatter`), reflection and code loading (also `forName`,
+  `getMethod`, `invoke`, `newInstance`), and changes to JVM state. Unicode escapes are translated, comments and
+  literals blanked, `::` treated like `.`. Callers screen only the untrusted parts (`GradingService.runTests`,
+  `AssessmentGenerator.runReference`), never the assembled program: the server's `Judge` helper uses
+  `java.lang.reflect.Array`. The guard is defence in depth, not isolation; only `DockerSandbox` isolates.
 - **Server is the source of truth** for anything that affects scoring: which section is open, time limits,
   deadlines, lateness, time used, scores. The browser only displays and auto-triggers.
 - **LLM constraints.** Only `LlmClient` calls the model. One request at a time (fair semaphore; LM Studio shares one
@@ -250,7 +298,7 @@ points of a submitted assessment (held in memory until grading ends).
 - **Time** comes from the injected `java.time.Clock` in `AssessmentController`, so tests can move it (see
   `AssessmentControllerTest`). Exceptions exist (section 12).
 - **Error format.** `{"message": "..."}` with a fitting status: 400 bad input, 401 not signed in, 404 not found or
-  not yours, 409 state conflict, 502 LLM failure. The auth endpoints use `{"success": false, "message": ...}`.
+  not yours, 409 state conflict, 502 LLM failure, 503 generation queue full. The auth endpoints use `{"success": false, "message": ...}`.
 
 ## 9. Configuration
 
@@ -264,6 +312,10 @@ points of a submitted assessment (held in memory until grading ends).
 | `llm.base-url` | `application.yaml` | `http://localhost:1235/v1` | LM Studio server. |
 | `llm.model` | `application.yaml` | `qwen2.5-coder-7b-instruct` | Context length in LM Studio must be 8192 or more. |
 | `llm.api-key` | `application.yaml` | from env `LLM_API_KEY`, with a default | Sent as a Bearer token. |
+| `code-runner.docker.enabled` | `application.yaml` | `false` | Run code in throw-away containers. Docker is checked (daemon and image) at first use and every 5 minutes; if it does not answer, the local sandbox is used (one WARN per change). `CodeRunner` logs the sandbox at startup. |
+| `code-runner.docker.image` | `application.yaml` | `eclipse-temurin:21-jre` | Pull it beforehand: runs use `--pull never`. |
+| `code-runner.docker.memory`, `pids-limit` | `application.yaml` | `256m`, `64` | Container limits (`--memory`, `--memory-swap`, `--pids-limit`). |
+| `code-runner.docker.timeout` | `application.yaml` | `10s` | Per run; longer than the local 4 s because of container start, so tests get more wall time with Docker. |
 
 Constants in code worth knowing: `AssessmentController.GRACE` (60 s), `AssessmentGenerator.MAX_ANSWER_TOKENS`
 (6000) and `MIN_TESTS` (3), `CodeRunner.DEFAULT_TIMEOUT` (4 s), grading queue size 20, frontend poll interval 5 s and
@@ -271,8 +323,11 @@ poll timeout 15 min.
 
 ## 10. Known issues and limits
 
-- `CodeRunner` runs candidate code without file-system or network isolation (time, memory, output and environment
-  limits only). Needs a container before external candidates use the app.
+- Candidate code is isolated only with `code-runner.docker.enabled` (Docker was not installed on the dev machine on
+  2026-12-15, so the container path is unit-tested on its command line only). The local sandbox has time, memory,
+  stack, CPU, output and environment limits and the `SourceGuard` screen, but no file-system or network isolation;
+  known guard gaps include file reads through less common APIs (`ZipFile`, `JarFile`) and writing through a
+  variable passed to `PrintWriter`. On Windows the host cannot cap total process memory.
 - Temporary test-phase setting: the `h2` profile (currently commented out in `application.yaml`).
 - In-progress assessments live in the in-memory HTTP session: a restart loses them, and the app cannot run as more
   than one instance without sticky or shared sessions.
@@ -281,8 +336,10 @@ poll timeout 15 min.
   every 5 minutes (`GET /api/assessment/timing`), so the session stays alive however long the section is. If the tab
   is closed or the computer sleeps for over 30 minutes, the session, the assessment in progress and the sign-in are
   lost.
-- Generation is a synchronous request lasting minutes and shares the single LLM slot with grading; a busy grading
-  queue delays new assessments.
+- Generation jobs live in memory: a restart loses them (polling then gets 404). One generation runs at a time for
+  the whole app and shares the single LLM slot with grading. Leaving the page does not cancel a running job; it
+  finishes and expires 30 minutes later. Whether LM Studio stops generating when a cancel closes the connection is
+  still to be checked by hand.
 - Database credentials are committed in `application.yaml`.
 - Vue and Vue Router load from unpkg by major version only (`vue@3`, `vue-router@4`), without pinning or integrity
   hashes, and need internet access.
@@ -495,6 +552,63 @@ the code when this document was created; where the code does not say why, this i
 - Reason: the user saw questions set at real companies such as Spotify. Replacing costs no extra model call, unlike
   a rewrite.
 - Limits: only names on the list are caught; a coding question's code and examples are left as they ran.
+
+**2026-12-15: Untrusted code is screened and run with tighter limits; Docker is optional.**
+- Decision: three layers. (1) `SourceGuard` screens candidate code and the model's reference and harness before
+  compiling; a blocked candidate gets 0 tests passed with the reason, a blocked reference makes the question
+  AI-review only. (2) The local sandbox runs with stricter JVM flags (stack, metaspace, one CPU, C1 only, exit on
+  out-of-memory, headless). (3) `DockerSandbox` behind `code-runner.docker.enabled` (default `false`): javac stays
+  in-process with `-proc:none`, each run is a container with no network, read-only file system, memory, CPU and
+  process limits, no capabilities, user 65534, `--pull never`, killed by name on timeout. If Docker or the image is
+  missing, the local sandbox is used. Reference and candidate get the same flags, so expected outputs stay valid.
+- Reason: candidate and model code ran with file and network access on the host.
+- Alternatives rejected: Java `SecurityManager` (deprecated for removal, disabled in JDK 24); compiling inside the
+  container (slower, and in-process javac runs no candidate code); one long-lived shared container (state leaks
+  between candidates).
+- Limits: the guard is a word-level screen and has gaps; false positives (such as a class named `File`, or
+  `new PrintWriter(variable)`) block honest code, but the reason is shown. Only Docker gives real isolation.
+
+**2026-12-15: Assessments are prepared by a background job; the clock starts at `start`.**
+- Decision: `GenerationJobs` runs one generation at a time on a dedicated daemon thread (queue of 4); the session
+  stores only the job id. `POST /api/assessment/generation` checks LM Studio first and fails fast with 502, then
+  queues; the page polls every 2 s and calls `POST /api/assessment/start` on `DONE`, which puts the assessment in
+  the session and starts the clock. Cancel is cooperative (stage callback) plus a thread interrupt. The synchronous
+  `POST /api/assessment?level=` was removed. At the user's request the page stays simple: status line, elapsed
+  time and Cancel; no stage checklist, no leave confirmation.
+- Reason: the create request blocked for minutes with no feedback and no way to stop it.
+- Alternatives rejected: SSE/WebSocket (polling already exists and 2 s is enough); writing the result into the
+  session from the job thread (the request thread should own session writes, and the clock must start when the
+  questions appear); a job per session without a global queue (parallel generations only interleave on the one
+  model slot).
+
+**2026-12-15: Answers of runnable code questions are checked by running the code.**
+- Decision: `SnippetVerifier` runs the snippet of every code question planned as predict the output, trace a value
+  or compile or run outcome (two runs, same JVM flags as grading) and compares the result with the answer key.
+  Verdicts are MATCH, MISMATCH or SKIPPED; anything uncertain is SKIPPED. A MISMATCH goes into the existing rewrite;
+  if the key is still wrong, a wrong answer proven right by the run is swapped in, else generation fails like any
+  rule failure. The verdict per slot is returned by `improve()` for later use (question bank).
+- Reason: the 7B model sometimes traces code wrongly, so the answer key was wrong; running a snippet costs about 2 s
+  and no model call.
+- Alternatives rejected: an extra model check (slow, same model); flagging every unequal answer (descriptive
+  answers such as "It prints 3, then 4" would be flagged falsely).
+- Limits: only three kinds; snippets that need context, libraries, threads, randomness, unordered collections,
+  assertions or arguments are skipped, as are hedged keys and compile results our wrapping may have caused. Watch
+  the INFO "Snippet check MISMATCH" log lines in the first real runs for false flags.
+
+**2026-12-15: A textarea-based code editor and native keyboard support.**
+- Decision: a small `CodeEditor` component (plain `<textarea wrap="off">` plus an `aria-hidden` line-number gutter,
+  no library) replaces the raw textarea. It keeps indentation on Enter, indents and outdents selections with
+  Tab/Shift+Tab, closes brackets and quotes, and edits through `document.execCommand('insertText')` so Ctrl+Z works
+  (fallback `setRangeText` without undo). Esc, then Tab leaves the editor. Level cards are native radio inputs in a
+  `fieldset`; multiple-choice options can be chosen with A-D or 1-4 and Enter goes on; question dots and the
+  section stepper have labels and `aria-current`; 5-minute and 1-minute warnings are announced through an assertive
+  live region (skipped when a section is not longer than the threshold, worded with the real minutes left).
+- Reason: the Tab key trapped keyboard users in the editor (WCAG 2.1.2), the level cards were mouse-only, and the
+  editor gave no help with indentation.
+- Alternatives rejected: an editor library such as CodeMirror or Monaco (CDN weight, against the no-build setup);
+  `role="radio"` divs with a roving tabindex (more code than native radios for the same result).
+- Limits: `execCommand` is deprecated (still supported for `insertText`); long lines scroll horizontally instead of
+  wrapping, so line numbers stay aligned. Checked by hand only: there is no JS test runner.
 
 ## 12. Open structural points (for the next decisions)
 

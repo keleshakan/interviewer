@@ -29,3 +29,16 @@ llm:
   base-url: http://localhost:1235/v1
   model: qwen2.5-coder-7b-instruct
   api-key: ${LLM_API_KEY:lm-studio}
+
+code-runner:
+  docker:
+    # Run candidate code in a throw-away container (no network, read-only, memory and process limits).
+    # Needs Docker; without it the local runner is used.
+    # Pull the image once beforehand (docker pull eclipse-temurin:21-jre).
+    enabled: false
+    image: eclipse-temurin:21-jre
+    memory: 256m
+    pids-limit: 64
+    # Wall time per test run in the container; longer than the local 4 s because starting a container takes
+    # about a second, so tests get more time with Docker.
+    timeout: 10s

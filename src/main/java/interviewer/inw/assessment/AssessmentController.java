@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @RestController
@@ -47,15 +48,15 @@ public class AssessmentController {
      */
     static final int MAX_LEAVES = 2;
 
-    private final AssessmentGenerator generator;
+    private final GenerationJobs generationJobs;
     private final LearningService learningService;
     private final GradingService gradingService;
     private final Clock clock;
     private final TimeLimits timeLimits;
 
-    public AssessmentController(AssessmentGenerator generator, LearningService learningService,
+    public AssessmentController(GenerationJobs generationJobs, LearningService learningService,
                                 GradingService gradingService, Clock clock, TimeLimits timeLimits) {
-        this.generator = generator;
+        this.generationJobs = generationJobs;
         this.learningService = learningService;
         this.gradingService = gradingService;
         this.clock = clock;
@@ -72,21 +73,39 @@ public class AssessmentController {
         return limits;
     }
 
-    @PostMapping
-    public ResponseEntity<?> create(@RequestParam String level, HttpSession session) {
-        Seniority seniority = Seniority.fromValue(level).orElse(null);
-        if (seniority == null) {
-            return ResponseEntity.badRequest().body(Map.of("message", "Unknown seniority level: " + level));
+    /**
+     * Hands out the assessment the session's generation job prepared (see {@link GenerationController}) and starts
+     * the clock now, not when the job finished: the candidate may not have been watching. Replaces any assessment
+     * in progress.
+     */
+    @PostMapping("/start")
+    public ResponseEntity<?> start(HttpSession session) {
+        String jobId = (String) session.getAttribute(GenerationController.SESSION_KEY);
+        GenerationJob job = generationJobs.find(jobId).orElse(null);
+        if (job == null) {
+            session.removeAttribute(GenerationController.SESSION_KEY);
+            return GenerationController.noJob();
         }
+        Optional<GeneratedAssessment> assessment = generationJobs.claim(jobId);
+        if (assessment.isEmpty()) {
+            return conflict(switch (job.status()) {
+                case FAILED -> job.message();
+                case CANCELLED -> "Preparing the assessment was cancelled.";
+                default -> "The assessment is not ready yet.";
+            });
+        }
+        session.removeAttribute(GenerationController.SESSION_KEY);
+        return ResponseEntity.ok(begin(session, job.level(), assessment.get()));
+    }
 
-        GeneratedAssessment assessment = generator.generate(seniority);
+    /** Puts the assessment into the session with the multiple-choice clock starting now. */
+    AssessmentView begin(HttpSession session, Seniority seniority, GeneratedAssessment assessment) {
         String id = UUID.randomUUID().toString();
-        // The clock starts once the questions exist: generating them can take minutes on a local model.
         Instant now = clock.instant();
         StoredAssessment stored = StoredAssessment.start(id, seniority, timeLimits.limits(seniority), assessment, now);
         session.setAttribute(SESSION_KEY, stored);
         session.removeAttribute(FOCUS_KEY);
-        return ResponseEntity.ok(AssessmentView.from(id, seniority, assessment, TimingView.of(stored, now)));
+        return AssessmentView.from(id, seniority, assessment, TimingView.of(stored, now));
     }
 
     /**

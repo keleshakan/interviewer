@@ -44,23 +44,26 @@ const SeniorityComponent = {
                         <p class="subtitle-text">The assessment will be tailored to the level you choose. Each part is timed separately, and you can't go back to a part once you've moved on.</p>
                     </div>
 
-                    <div class="dashboard-grid">
-                        <div
+                    <fieldset class="level-group dashboard-grid">
+                        <legend class="sr-only">Seniority level</legend>
+                        <label
                             v-for="level in levels"
                             :key="level.value"
                             class="card-box selectable"
                             :class="{ selected: selected === level.value }"
-                            @click="selected = level.value"
                         >
-                            <div class="card-icon">{{ level.icon }}</div>
+                            <input type="radio" class="sr-only level-radio" name="level" :value="level.value" v-model="selected"
+                                   :aria-label="level.label"
+                                   :aria-describedby="'level-desc-' + level.value + (minutes(level.value) ? ' level-time-' + level.value : '')">
+                            <div class="card-icon" aria-hidden="true">{{ level.icon }}</div>
                             <h3>{{ level.label }}</h3>
-                            <p>{{ level.description }}</p>
-                            <p v-if="minutes(level.value)" class="level-time">
+                            <p :id="'level-desc-' + level.value">{{ level.description }}</p>
+                            <p v-if="minutes(level.value)" :id="'level-time-' + level.value" class="level-time">
                                 ⏱ {{ minutes(level.value).total }} min:
                                 {{ minutes(level.value).mc }} multiple choice, 2 × {{ minutes(level.value).coding }} coding
                             </p>
-                        </div>
-                    </div>
+                        </label>
+                    </fieldset>
 
                     <div class="info-section rules">
                         <h3>Before you start</h3>

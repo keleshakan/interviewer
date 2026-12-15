@@ -8,12 +8,15 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,6 +38,8 @@ class LlmClientTest {
     // Several server threads, so the server itself would allow parallel requests like LM Studio does.
     private final ExecutorService serverThreads = Executors.newFixedThreadPool(4);
     private HttpServer server;
+    /** The body of GET /v1/models. */
+    private String models = "{\"data\": []}";
 
     private record Response(int status, String body) {
     }
@@ -103,6 +108,67 @@ class LlmClientTest {
         assertThat(maxRunning).hasValue(1);
     }
 
+    @Test
+    void theModelCheckPassesWhenTheModelIsListed() {
+        models = "{\"object\": \"list\", \"data\": [{\"id\": \"other-model\"}, {\"id\": \"test-model\"}]}";
+        LlmClient client = clientFor();
+
+        client.checkAvailable();
+
+        assertThat(requests).as("no chat request").hasValue(0);
+    }
+
+    @Test
+    void theModelCheckNamesAMissingModel() {
+        models = "{\"object\": \"list\", \"data\": [{\"id\": \"other-model\"}]}";
+        LlmClient client = clientFor();
+
+        assertThatThrownBy(client::checkAvailable)
+                .isInstanceOf(LlmException.class)
+                .hasMessage("LM Studio is running but the model 'test-model' is not available. Load it and try again.");
+    }
+
+    @Test
+    void theModelCheckExplainsThatLmStudioIsNotRunning() {
+        LlmClient client = clientFor();
+        String baseUrl = "http://localhost:" + server.getAddress().getPort() + "/v1";
+        server.stop(0);
+        server = null;
+
+        assertThatThrownBy(client::checkAvailable)
+                .isInstanceOf(LlmException.class)
+                .hasMessage("Cannot reach LM Studio at " + baseUrl + ". Start its local server and load the model "
+                        + "'test-model'.");
+    }
+
+    @Test
+    void theModelCheckDoesNotWaitForARunningChat() throws Exception {
+        models = "{\"data\": [{\"id\": \"test-model\"}]}";
+        CountDownLatch chatArrived = new CountDownLatch(1);
+        CountDownLatch finishChat = new CountDownLatch(1);
+        LlmClient client = startServer(exchange -> {
+            chatArrived.countDown();
+            try {
+                finishChat.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            respond(exchange, new Response(200, OK));
+        });
+
+        try (ExecutorService caller = Executors.newSingleThreadExecutor()) {
+            Future<String> chat = caller.submit(() -> client.chatJson(PROMPT));
+            assertThat(chatArrived.await(5, TimeUnit.SECONDS)).isTrue();
+
+            long started = System.nanoTime();
+            client.checkAvailable();
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
+
+            finishChat.countDown();
+            assertThat(chat.get(5, TimeUnit.SECONDS)).isEqualTo("{\"answer\": 42}");
+        }
+    }
+
     /** A client for a server that gives these responses in order. */
     private LlmClient clientFor(Response... answers) {
         responses.addAll(List.of(answers));
@@ -125,6 +191,7 @@ class LlmClientTest {
             requests.incrementAndGet();
             handler.handle(exchange);
         });
+        server.createContext("/v1/models", exchange -> respond(exchange, new Response(200, models)));
         server.start();
         return new LlmClient("http://localhost:" + server.getAddress().getPort() + "/v1", "test-model", "key");
     }

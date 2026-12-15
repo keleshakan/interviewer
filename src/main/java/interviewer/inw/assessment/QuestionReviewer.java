@@ -48,7 +48,11 @@ final class QuestionReviewer {
         try {
             result = llmClient.chat(new LlmClient.Prompt(SYSTEM_PROMPT, prompt(level, questions, options), "review",
                     AssessmentSchema.review(questions.size()), MAX_REVIEW_TOKENS, 0.0), LlmReviews.class);
+        } catch (GenerationCancelledException e) {
+            throw e;
         } catch (RuntimeException e) {
+            // A cancel interrupts the model call, which then fails like any other call: that must stop the job.
+            GenerationCancelledException.throwIfInterrupted();
             log.warn("Reviewing the questions failed; they are used unreviewed", e);
             return noFlags(questions.size());
         }

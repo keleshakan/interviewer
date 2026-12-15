@@ -20,13 +20,12 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpSession;
 
 import java.security.Principal;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -53,30 +52,100 @@ class AssessmentControllerTest {
                             "harness", "solution", List.of())));
 
     private final MutableClock clock = new MutableClock(START);
-    private final AssessmentGenerator generator = mock(AssessmentGenerator.class);
+    private final GenerationJobs generationJobs = mock(GenerationJobs.class);
     private final LearningService learningService = mock(LearningService.class);
     private final GradingService gradingService = mock(GradingService.class);
     private final AssessmentController controller =
-            new AssessmentController(generator, learningService, gradingService, clock, new TimeLimits(1.0));
+            new AssessmentController(generationJobs, learningService, gradingService, clock, new TimeLimits(1.0));
     private final MockHttpSession session = new MockHttpSession();
 
     private String assessmentId;
 
     @BeforeEach
     void startMidLevelAssessment() {
-        when(generator.generate(Seniority.MID)).thenAnswer(invocation -> {
-            // Generating takes a while; the clock must start only once it's done.
-            clock.advance(Duration.ofMinutes(3));
-            return ASSESSMENT;
-        });
         when(learningService.record(any(), any(), anyList(), anyList(), any(), any())).thenReturn(42L);
 
-        AssessmentView view = body(controller.create("mid", session));
+        AssessmentView view = controller.begin(session, Seniority.MID, ASSESSMENT);
         assessmentId = view.id();
         assertThat(view.timing().section()).isEqualTo("mc");
-        assertThat(view.timing().deadline()).isEqualTo(START.plus(Duration.ofMinutes(3 + 10)).toEpochMilli());
-        assertThat(view.timing().serverNow()).isEqualTo(START.plus(Duration.ofMinutes(3)).toEpochMilli());
+        assertThat(view.timing().deadline()).isEqualTo(START.plus(Duration.ofMinutes(10)).toEpochMilli());
+        assertThat(view.timing().serverNow()).isEqualTo(START.toEpochMilli());
         assertThat(view.timing().limits()).isEqualTo(new SectionSeconds(10 * 60, 15 * 60, 15 * 60));
+    }
+
+    @Test
+    void startingWithoutAPreparedAssessmentIsNotFound() {
+        MockHttpSession fresh = new MockHttpSession();
+        when(generationJobs.find(any())).thenReturn(Optional.empty());
+
+        assertThat(controller.start(fresh).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        fresh.setAttribute(GenerationController.SESSION_KEY, "expired-job");
+        assertThat(controller.start(fresh).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(fresh.getAttribute(GenerationController.SESSION_KEY)).isNull();
+    }
+
+    @Test
+    void startingWhileTheJobStillRunsIsAConflictAndKeepsTheCurrentAssessment() {
+        GenerationJob job = new GenerationJob("job-1", Seniority.SENIOR, GenerationJob.Source.GENERATED, START);
+        job.begin(START);
+        session.setAttribute(GenerationController.SESSION_KEY, "job-1");
+        when(generationJobs.find("job-1")).thenReturn(Optional.of(job));
+        when(generationJobs.claim("job-1")).thenReturn(Optional.empty());
+
+        ResponseEntity<?> response = controller.start(session);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.getBody()).isEqualTo(Map.of("message", "The assessment is not ready yet."));
+        assertThat(stored().id()).isEqualTo(assessmentId);
+        assertThat(session.getAttribute(GenerationController.SESSION_KEY)).isEqualTo("job-1");
+    }
+
+    @Test
+    void startingAFailedOrCancelledJobExplainsWhy() {
+        GenerationJob failed = new GenerationJob("failed", Seniority.MID, GenerationJob.Source.GENERATED, START);
+        failed.begin(START);
+        failed.fail("The model returned an incomplete assessment. Please try again.", START);
+        GenerationJob cancelled = new GenerationJob("cancelled", Seniority.MID, GenerationJob.Source.GENERATED, START);
+        cancelled.cancel(START);
+        when(generationJobs.find("failed")).thenReturn(Optional.of(failed));
+        when(generationJobs.find("cancelled")).thenReturn(Optional.of(cancelled));
+        when(generationJobs.claim(any())).thenReturn(Optional.empty());
+
+        session.setAttribute(GenerationController.SESSION_KEY, "failed");
+        ResponseEntity<?> failure = controller.start(session);
+        assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(failure.getBody())
+                .isEqualTo(Map.of("message", "The model returned an incomplete assessment. Please try again."));
+        session.setAttribute(GenerationController.SESSION_KEY, "cancelled");
+        ResponseEntity<?> cancel = controller.start(session);
+        assertThat(cancel.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(cancel.getBody()).isEqualTo(Map.of("message", "Preparing the assessment was cancelled."));
+    }
+
+    @Test
+    void startingAPreparedAssessmentStartsTheClockWhenItIsClaimedNotWhenItWasGenerated() {
+        // Generated at START, but the candidate only comes back 7 minutes later.
+        GenerationJob job = new GenerationJob("job-2", Seniority.MID, GenerationJob.Source.GENERATED, START);
+        job.begin(START);
+        job.succeed(ASSESSMENT, START);
+        clock.advance(Duration.ofMinutes(7));
+        focus("left");
+        session.setAttribute(GenerationController.SESSION_KEY, "job-2");
+        when(generationJobs.find("job-2")).thenReturn(Optional.of(job));
+        when(generationJobs.claim("job-2")).thenReturn(Optional.of(ASSESSMENT));
+
+        AssessmentView view = body(controller.start(session));
+
+        Instant claimed = START.plus(Duration.ofMinutes(7));
+        assertThat(view.id()).isNotEqualTo(assessmentId);
+        assertThat(view.level()).isEqualTo("mid");
+        assertThat(view.multipleChoiceQuestions()).hasSize(3);
+        assertThat(view.timing().serverNow()).isEqualTo(claimed.toEpochMilli());
+        assertThat(view.timing().deadline()).isEqualTo(claimed.plus(Duration.ofMinutes(10)).toEpochMilli());
+        assertThat(stored().id()).isEqualTo(view.id());
+        assertThat(stored().sectionStartedAt()).isEqualTo(claimed);
+        assertThat(session.getAttribute(GenerationController.SESSION_KEY)).isNull();
+        assertThat(session.getAttribute("assessmentFocus")).as("the old assessment's leaves").isNull();
     }
 
     @Test
@@ -231,9 +300,9 @@ class AssessmentControllerTest {
     @Test
     void aScaledDownAssessmentKeepsItsShortLimitsThroughEverySection() {
         AssessmentController testPhase =
-                new AssessmentController(generator, learningService, gradingService, clock, new TimeLimits(0.5));
+                new AssessmentController(generationJobs, learningService, gradingService, clock, new TimeLimits(0.5));
         MockHttpSession testSession = new MockHttpSession();
-        AssessmentView view = body(testPhase.create("mid", testSession));
+        AssessmentView view = testPhase.begin(testSession, Seniority.MID, ASSESSMENT);
         Instant started = clock.instant();
 
         // At 50%: 10 min -> 5, 15 min -> 8 (7.5 rounded).
@@ -335,7 +404,7 @@ class AssessmentControllerTest {
     @Test
     void aNewAssessmentStartsWithoutTheLeavesOfTheOldOne() {
         focus("left");
-        body(controller.create("mid", session));
+        controller.begin(session, Seniority.MID, ASSESSMENT);
 
         assertThat(session.getAttribute("assessmentFocus")).isNull();
     }
@@ -457,33 +526,5 @@ class AssessmentControllerTest {
     private static MultipleChoiceQuestion question(int correct) {
         return new MultipleChoiceQuestion("Topic " + correct, null, null, "Question " + correct,
                 List.of("A", "B", "C", "D"), correct, "Because.");
-    }
-
-    /** A clock the test moves forward by hand. */
-    private static final class MutableClock extends Clock {
-        private Instant now;
-
-        MutableClock(Instant now) {
-            this.now = now;
-        }
-
-        void advance(Duration duration) {
-            now = now.plus(duration);
-        }
-
-        @Override
-        public Instant instant() {
-            return now;
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
     }
 }

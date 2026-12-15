@@ -14,6 +14,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -46,7 +47,12 @@ public class LlmClient {
      */
     private final Semaphore oneAtATime = new Semaphore(1, true);
 
+    private static final Duration CHECK_CONNECT_TIMEOUT = Duration.ofSeconds(3);
+    private static final Duration CHECK_READ_TIMEOUT = Duration.ofSeconds(5);
+
     private final RestClient restClient;
+    /** For {@link #checkAvailable()}: short timeouts, and not limited by {@link #oneAtATime}. */
+    private final RestClient checkClient;
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
     private final String baseUrl;
     private final String model;
@@ -64,6 +70,42 @@ public class LlmClient {
                 .requestFactory(requestFactory)
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
                 .build();
+        // The availability check must answer within seconds, while a chat request may take minutes.
+        JdkClientHttpRequestFactory checkFactory = new JdkClientHttpRequestFactory(
+                HttpClient.newBuilder().connectTimeout(CHECK_CONNECT_TIMEOUT).build());
+        checkFactory.setReadTimeout(CHECK_READ_TIMEOUT);
+        this.checkClient = RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(checkFactory)
+                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                .build();
+    }
+
+    /**
+     * Fails fast with a message the user can act on when LM Studio is not running or the model is not available.
+     * Does not wait for a running chat request: it only lists the models, which the server answers at once.
+     */
+    public void checkAvailable() {
+        String body;
+        try {
+            body = checkClient.get().uri("/models").retrieve().body(String.class);
+        } catch (RestClientResponseException e) {
+            throw new LlmException("LM Studio answered HTTP " + e.getStatusCode().value() + " to the model check.");
+        } catch (ResourceAccessException e) {
+            throw new LlmException("Cannot reach LM Studio at " + baseUrl + ". Start its local server and load the "
+                    + "model '" + model + "'.");
+        }
+        boolean found;
+        try {
+            JsonNode data = jsonMapper.readTree(body == null ? "" : body).path("data");
+            found = data.valueStream().anyMatch(entry -> model.equals(entry.path("id").asString("")));
+        } catch (JacksonException e) {
+            throw new LlmException("LM Studio answered the model check with an unreadable response.");
+        }
+        if (!found) {
+            throw new LlmException("LM Studio is running but the model '" + model + "' is not available. Load it "
+                    + "and try again.");
+        }
     }
 
     /** Sends the prompt and maps the model's JSON answer to {@code type}. */
@@ -147,6 +189,10 @@ public class LlmClient {
                 }
             }
         } catch (ResourceAccessException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                // A cancelled generation: the flag stays set (Spring restores it), so the caller can tell.
+                throw new LlmException("The request to the model was interrupted.");
+            }
             throw new LlmException("Cannot reach the LLM server at " + baseUrl
                     + ". Start the LM Studio server and load the model '" + model + "'.");
         } finally {

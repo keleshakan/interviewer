@@ -2,6 +2,10 @@ package interviewer.inw.grading;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import javax.tools.Diagnostic;
@@ -19,27 +23,30 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * Compiles a Java program and runs it once per test input, each run in a separate JVM with a time, memory and
- * output limit and an empty environment (so the program cannot read secrets such as API keys).
+ * Compiles a Java program and runs it once per test input, each run in a separate JVM with a time, memory, stack
+ * and output limit and an empty environment (so the program cannot read secrets such as API keys).
  * <p>
- * The program can still read files and use the network: fine for local use, but run this inside a container
- * (e.g. Docker) before untrusted candidates use the app.
+ * With the local sandbox the program can still read files and use the network; callers screen untrusted code with
+ * {@link SourceGuard} first. Real isolation needs {@code code-runner.docker.enabled} and Docker
+ * ({@link DockerSandbox}); when Docker does not answer, the local sandbox is used.
  */
 @Component
 public class CodeRunner {
@@ -52,28 +59,70 @@ public class CodeRunner {
     private static final int MAX_SOURCE_CHARS = 50_000;
     private static final int MAX_COMPILE_ERROR_CHARS = 1500;
     private static final int MAX_ERROR_LINE_CHARS = 200;
+    private static final String JVM_EXIT_PREFIX = "Terminating due to ";
     /** At most this many programs compile or run at the same time. */
     private static final int MAX_CONCURRENT = 2;
-    /** The only environment variables the program keeps; Windows needs these for the JVM to work normally. */
-    private static final List<String> KEPT_ENV = List.of("SystemRoot", "TEMP", "TMP");
+    /** Docker can be started or stopped while the app runs; checking costs a process start, so not every run. */
+    static final Duration DOCKER_CHECK_INTERVAL = Duration.ofMinutes(5);
 
     private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
     private static final Pattern PUBLIC_TYPE = Pattern.compile(
             "^\\s*public\\s+(?:final\\s+|abstract\\s+)*(?:class|record|enum|interface)\\s+(\\w+)", Pattern.MULTILINE);
 
-    private final Duration timeout;
     private final int maxOutputBytes;
     private final Semaphore slots = new Semaphore(MAX_CONCURRENT);
     private final JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-    private final Path javaExecutable = javaExecutable();
+    private final LocalSandbox local;
+    /** Null when code-runner.docker.enabled is false. */
+    private final Sandbox docker;
+    private final BooleanSupplier dockerProbe;
+    private final Clock clock;
 
+    // Guarded by this: the last answer of the Docker check and when it was asked.
+    private Boolean dockerUp;
+    private Instant dockerCheckedAt;
+
+    /** The local sandbox only. */
     public CodeRunner() {
         this(DEFAULT_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES);
     }
 
     CodeRunner(Duration timeout, int maxOutputBytes) {
-        this.timeout = timeout;
+        this(timeout, maxOutputBytes, null, () -> false, Clock.systemUTC());
+    }
+
+    @Autowired
+    public CodeRunner(@Value("${code-runner.docker.enabled:false}") boolean dockerEnabled,
+                      @Value("${code-runner.docker.image:eclipse-temurin:21-jre}") String image,
+                      @Value("${code-runner.docker.memory:256m}") String memory,
+                      @Value("${code-runner.docker.pids-limit:64}") int pidsLimit,
+                      @Value("${code-runner.docker.timeout:10s}") Duration dockerTimeout,
+                      Clock clock) {
+        this(DEFAULT_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES,
+                dockerEnabled ? new DockerSandbox(image, memory, pidsLimit, dockerTimeout) : null, clock);
+    }
+
+    private CodeRunner(Duration timeout, int maxOutputBytes, DockerSandbox docker, Clock clock) {
+        this(timeout, maxOutputBytes, docker, docker == null ? () -> false : docker::available, clock);
+    }
+
+    /** {@code dockerProbe} answers whether Docker can be used; tests pass fakes for both. */
+    CodeRunner(Duration timeout, int maxOutputBytes, Sandbox docker, BooleanSupplier dockerProbe, Clock clock) {
         this.maxOutputBytes = maxOutputBytes;
+        this.local = new LocalSandbox(timeout);
+        this.docker = docker;
+        this.dockerProbe = dockerProbe;
+        this.clock = clock;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void logSandbox() {
+        log.info("Candidate code runs in the {} sandbox", sandboxName());
+    }
+
+    /** "local" or "docker": where the next program would run. */
+    public String sandboxName() {
+        return sandbox().name();
     }
 
     /** False when the app runs on a JRE, which has no Java compiler. */
@@ -97,6 +146,7 @@ public class CodeRunner {
         }
         Path dir = null;
         try {
+            Sandbox sandbox = sandbox();
             dir = Files.createTempDirectory("interviewer-run-");
             // A public class must live in a file of the same name; the program runs that class (Main by default).
             String typeName = find(PUBLIC_TYPE, source).orElse("Main");
@@ -108,9 +158,10 @@ public class CodeRunner {
             if (compileError != null) {
                 return new Execution(compileError, List.of());
             }
+            sandbox.prepare(dir);
             List<RunResult> runs = new ArrayList<>();
             for (String input : inputs) {
-                runs.add(run(dir, mainClass, input));
+                runs.add(run(sandbox, dir, mainClass, input));
             }
             return new Execution(null, runs);
         } catch (IOException e) {
@@ -141,7 +192,8 @@ public class CodeRunner {
                 StandardCharsets.UTF_8)) {
             // -proc:none: no annotation processors, so nothing from the code runs inside this app.
             // -classpath: only the program itself, not the app's own libraries.
-            List<String> options = List.of("-proc:none", "-encoding", "UTF-8", "-nowarn",
+            // --release 21: the container's JRE is 21, and so is the project.
+            List<String> options = List.of("-proc:none", "--release", "21", "-encoding", "UTF-8", "-nowarn",
                     "-d", dir.toString(), "-classpath", dir.toString());
             Boolean compiled = compiler.getTask(new StringWriter(), files, diagnostics, options, null,
                     files.getJavaFileObjects(file)).call();
@@ -157,30 +209,20 @@ public class CodeRunner {
         return truncate(errors.isBlank() ? "The code does not compile." : errors, MAX_COMPILE_ERROR_CHARS);
     }
 
-    private RunResult run(Path dir, String mainClass, String input) throws IOException, InterruptedException {
-        // Fixed encoding and locale, so output like 3.14 does not depend on the machine's language settings.
-        ProcessBuilder builder = new ProcessBuilder(javaExecutable.toString(), "-Xmx128m", "-XX:+UseSerialGC",
-                "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
-                "-Duser.language=en", "-Duser.country=US", "-cp", dir.toString(), mainClass)
-                .directory(dir.toFile());
-        Map<String, String> environment = builder.environment();
-        Map<String, String> kept = new HashMap<>();
-        for (String name : KEPT_ENV) {
-            String value = environment.get(name);
-            if (value != null) {
-                kept.put(name, value);
-            }
-        }
-        environment.clear();
-        environment.putAll(kept);
+    private RunResult run(Sandbox sandbox, Path dir, String mainClass, String input)
+            throws IOException, InterruptedException {
+        String runId = UUID.randomUUID().toString();
+        ProcessBuilder builder = new ProcessBuilder(sandbox.command(runId, dir, mainClass)).directory(dir.toFile());
+        Sandbox.restrictEnvironment(builder, sandbox.keptEnvironment());
 
         Process process = builder.start();
+        boolean ended = false;
         try {
             OutputCollector stdout = new OutputCollector(process.getInputStream(), process);
             OutputCollector stderr = new OutputCollector(process.getErrorStream(), process);
             Thread.ofVirtual().start(() -> writeInput(process, input));
 
-            if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            if (!process.waitFor(sandbox.timeout().toMillis(), TimeUnit.MILLISECONDS)) {
                 return new RunResult(Status.TIMEOUT, "", null);
             }
             stdout.await();
@@ -188,13 +230,46 @@ public class CodeRunner {
             if (stdout.overflowed() || stderr.overflowed()) {
                 return new RunResult(Status.OUTPUT_LIMIT, "", null);
             }
+            if (sandbox.infrastructureFailure(process.exitValue())) {
+                // Not the program's fault: fail the grading or the reference run instead of scoring a crash.
+                throw new IllegalStateException("The " + sandbox.name() + " sandbox could not run the program (exit "
+                        + process.exitValue() + "): " + firstLine(stderr.text()));
+            }
+            ended = true;
             if (process.exitValue() != 0) {
-                return new RunResult(Status.RUNTIME_ERROR, stdout.text(), firstLine(stderr.text()));
+                String error = firstLine(stderr.text());
+                return new RunResult(Status.RUNTIME_ERROR, stdout.text(),
+                        error != null ? error : jvmExitReason(stdout.text()));
             }
             return new RunResult(Status.OK, stdout.text(), null);
         } finally {
             kill(process);
+            if (!ended) {
+                sandbox.cleanUp(runId);
+            }
         }
+    }
+
+    /** Docker when it is enabled and answers, else local; logs once each time that changes. */
+    private synchronized Sandbox sandbox() {
+        if (docker == null) {
+            return local;
+        }
+        Instant now = clock.instant();
+        if (dockerCheckedAt == null || !now.isBefore(dockerCheckedAt.plus(DOCKER_CHECK_INTERVAL))) {
+            boolean up = dockerProbe.getAsBoolean();
+            if (dockerUp == null || up != dockerUp) {
+                if (up) {
+                    log.info("Docker answers: candidate code runs in throw-away containers");
+                } else {
+                    log.warn("code-runner.docker.enabled is true but Docker does not answer or lacks the image: "
+                            + "candidate code runs on this machine without container isolation");
+                }
+            }
+            dockerUp = up;
+            dockerCheckedAt = now;
+        }
+        return dockerUp ? docker : local;
     }
 
     private static void writeInput(Process process, String input) {
@@ -242,6 +317,15 @@ public class CodeRunner {
         return matcher.find() ? Optional.of(matcher.group(1)) : Optional.empty();
     }
 
+    /** -XX:+ExitOnOutOfMemoryError reports on standard output: "Terminating due to java.lang.OutOfMemoryError: ...". */
+    private static String jvmExitReason(String stdout) {
+        return stdout.lines()
+                .filter(line -> line.startsWith(JVM_EXIT_PREFIX))
+                .map(line -> truncate(line.substring(JVM_EXIT_PREFIX.length()).strip(), MAX_ERROR_LINE_CHARS))
+                .reduce((first, last) -> last)
+                .orElse(null);
+    }
+
     private static String firstLine(String text) {
         String line = text.lines().filter(l -> !l.isBlank()).findFirst().orElse("").strip();
         return line.isEmpty() ? null : truncate(line, MAX_ERROR_LINE_CHARS);
@@ -249,11 +333,6 @@ public class CodeRunner {
 
     private static String truncate(String text, int maxChars) {
         return text.length() <= maxChars ? text : text.substring(0, maxChars) + "...";
-    }
-
-    private static Path javaExecutable() {
-        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
-        return Path.of(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java");
     }
 
     public enum Status { OK, RUNTIME_ERROR, TIMEOUT, OUTPUT_LIMIT }

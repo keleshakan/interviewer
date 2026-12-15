@@ -2,6 +2,7 @@ package interviewer.inw.assessment;
 
 import interviewer.inw.grading.CodeRunner;
 import interviewer.inw.grading.JudgeProgram;
+import interviewer.inw.grading.SourceGuard;
 import interviewer.inw.llm.LlmClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,6 +16,7 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
@@ -53,6 +55,7 @@ public class AssessmentGenerator {
     private final LlmClient llmClient;
     private final CodeRunner codeRunner;
     private final QuestionReviewer reviewer;
+    private final SnippetVerifier snippetVerifier;
     private final boolean reviewEnabled;
 
     /**
@@ -64,6 +67,7 @@ public class AssessmentGenerator {
         this.llmClient = llmClient;
         this.codeRunner = codeRunner;
         this.reviewer = new QuestionReviewer(llmClient);
+        this.snippetVerifier = new SnippetVerifier(codeRunner);
         this.reviewEnabled = reviewEnabled;
     }
 
@@ -73,9 +77,26 @@ public class AssessmentGenerator {
      * each part the full answer budget.
      */
     public GeneratedAssessment generate(Seniority seniority) {
-        QuestionPlan plan = QuestionPlan.random(seniority, ThreadLocalRandom.current());
+        return generate(seniority, GenerationProgress.NONE);
+    }
+
+    /**
+     * As {@link #generate(Seniority)}, telling {@code progress} when each stage starts. A progress that throws
+     * {@link GenerationCancelledException} stops the generation; an interrupt of this thread does too.
+     */
+    public GeneratedAssessment generate(Seniority seniority, GenerationProgress progress) {
+        return generate(seniority, QuestionPlan.random(seniority, ThreadLocalRandom.current()), progress);
+    }
+
+    /** With a given plan, so tests can choose the kinds of the questions. */
+    GeneratedAssessment generate(Seniority seniority, QuestionPlan plan) {
+        return generate(seniority, plan, GenerationProgress.NONE);
+    }
+
+    GeneratedAssessment generate(Seniority seniority, QuestionPlan plan, GenerationProgress progress) {
         log.debug("Question plan:\n{}", plan.describe());
 
+        progress.stage(GenerationStage.WRITING_QUESTIONS);
         // Low temperature: factual accuracy matters more than variety here (the plan provides the variety).
         LlmMultipleChoiceSet output = llmClient.chat(new LlmClient.Prompt(SYSTEM_PROMPT,
                 multipleChoicePrompt(seniority, AssessmentSchema.STORY_QUESTIONS, AssessmentSchema.CODE_QUESTIONS,
@@ -90,10 +111,10 @@ public class AssessmentGenerator {
             throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
         }
         MultipleChoiceSet questions = MultipleChoiceSet.of(output);
-        improve(seniority, plan, questions);
+        improve(seniority, plan, questions, progress);
 
         return new GeneratedAssessment(shuffleOptions(withoutRealNames(questions.mixed())),
-                writeCoding(seniority, plan));
+                writeCoding(seniority, plan, progress));
     }
 
     /** The questions with every real company, app or brand the model still wrote replaced (see {@link RealNames}). */
@@ -120,21 +141,40 @@ public class AssessmentGenerator {
     }
 
     /**
-     * Checks every question and rewrites the ones that fail: first those that break a rule, then those with a soft
-     * problem (asking what is wrong against their kind, or wrong answers unrelated to the question), then those the
-     * review flags, at most {@link #MAX_REWRITES}. A question
-     * that still breaks a rule afterwards fails the assessment; the other problems only cost a rewrite.
+     * Checks every question and rewrites the ones that fail: first those that break a rule or whose snippet, run,
+     * contradicts the answer key (see {@link SnippetVerifier}), then those with a soft problem (asking what is wrong
+     * against their kind, or wrong answers unrelated to the question), then those the review flags, at most
+     * {@link #MAX_REWRITES}. A question that still breaks a rule afterward fails the assessment; one whose key is
+     * still contradicted gets the wrong answer the run proves right as its key, or fails the assessment. The other
+     * problems only cost a rewrite.
+     *
+     * @return the snippet check of every code question, as it stands at the end
      */
-    void improve(Seniority seniority, QuestionPlan plan, MultipleChoiceSet questions) {
+    Map<Slot, SnippetVerifier.Verdict> improve(Seniority seniority, QuestionPlan plan, MultipleChoiceSet questions,
+                                               GenerationProgress progress) {
+        progress.stage(GenerationStage.CHECKING_QUESTIONS);
         List<Slot> slots = questions.slots();
         Map<Slot, List<String>> toRewrite = new LinkedHashMap<>();
         for (Slot slot : slots) {
             List<String> problems = MultipleChoiceChecks.problems(questions.get(slot), slot.group() == Group.CODE);
             if (!problems.isEmpty()) {
-                toRewrite.put(slot, problems);
+                toRewrite.put(slot, new ArrayList<>(problems));
             }
         }
         Set<Slot> broken = Set.copyOf(toRewrite.keySet());
+        // A malformed question is rewritten anyway; its replacement is checked in rewrite().
+        Map<Slot, SnippetVerifier.Verdict> verdicts = new LinkedHashMap<>();
+        List<Slot> mismatched = new ArrayList<>();
+        for (Slot slot : slots) {
+            if (slot.group() == Group.CODE && !broken.contains(slot)) {
+                SnippetVerifier.Verdict verdict = verifySnippet(plan, slot, questions.get(slot));
+                verdicts.put(slot, verdict);
+                if (verdict.status() == SnippetVerifier.Status.MISMATCH) {
+                    toRewrite.computeIfAbsent(slot, s -> new ArrayList<>()).add(verdict.problem());
+                    mismatched.add(slot);
+                }
+            }
+        }
         for (Slot slot : slots) {
             List<String> problems = MultipleChoiceChecks.softProblems(questions.get(slot));
             if (!problems.isEmpty() && !toRewrite.containsKey(slot)) {
@@ -142,6 +182,7 @@ public class AssessmentGenerator {
             }
         }
         if (reviewEnabled) {
+            progress.stage(GenerationStage.REVIEWING);
             List<List<String>> reviews = reviewer.review(seniority,
                     slots.stream().map(questions::get).toList(), ThreadLocalRandom.current());
             for (int i = 0; i < slots.size(); i++) {
@@ -163,21 +204,51 @@ public class AssessmentGenerator {
                             String.join("; ", reasons));
                 }
             });
-            rewrite(seniority, plan, questions, chosen);
+            progress.stage(GenerationStage.REWRITING);
+            rewrite(seniority, plan, questions, chosen, verdicts);
         }
         for (Slot slot : broken) {
             if (!MultipleChoiceChecks.problems(questions.get(slot), slot.group() == Group.CODE).isEmpty()) {
                 throw new AssessmentGenerationException("The model returned a malformed question. Please try again.");
             }
         }
+        for (Slot slot : mismatched) {
+            SnippetVerifier.Verdict verdict = verdicts.get(slot);
+            if (verdict.status() != SnippetVerifier.Status.MISMATCH) {
+                continue;
+            }
+            if (verdict.wrongAnswerIndex() < 0) {
+                throw new AssessmentGenerationException(
+                        "The model returned a question with a wrong answer. Please try again.");
+            }
+            // The run proves one of the wrong answers right: a minutes-long generation should not fail for that.
+            questions.set(slot, swapCorrectAnswer(questions.get(slot), verdict));
+            verdicts.put(slot, new SnippetVerifier.Verdict(SnippetVerifier.Status.MATCH, verdict.actual(), null, -1,
+                    null));
+            log.info("Swapped the correct answer of {} for the one running the code gives", slot);
+        }
+        return verdicts;
+    }
+
+    private SnippetVerifier.Verdict verifySnippet(QuestionPlan plan, Slot slot, LlmMultipleChoice question) {
+        return snippetVerifier.verify(plan.codeQuestions().get(slot.index()).kind().name(), question);
+    }
+
+    /** The question with the proven wrong answer as its key; the old key becomes a wrong answer. */
+    static LlmMultipleChoice swapCorrectAnswer(LlmMultipleChoice q, SnippetVerifier.Verdict verdict) {
+        List<LlmWrongAnswer> wrong = new ArrayList<>(q.wrongAnswers());
+        LlmWrongAnswer proven = wrong.get(verdict.wrongAnswerIndex());
+        wrong.set(verdict.wrongAnswerIndex(), new LlmWrongAnswer("Traced the code incorrectly.", q.correctAnswer()));
+        return new LlmMultipleChoice(q.topic(), q.kind(), q.scenario(), q.code(), q.question(), proven.answer(),
+                List.copyOf(wrong), verdict.explanation());
     }
 
     /**
-     * Asks for new versions of the given questions in one call; a new version is used only if it passes the rules
-     * and asks what its kind asks.
+     * Asks for new versions of the given questions in one call; a new version is used only if it passes the rules,
+     * asks what its kind asks and, for a code question, running its snippet does not contradict its answer key.
      */
     private void rewrite(Seniority seniority, QuestionPlan plan, MultipleChoiceSet questions,
-                         Map<Slot, List<String>> toRewrite) {
+                         Map<Slot, List<String>> toRewrite, Map<Slot, SnippetVerifier.Verdict> verdicts) {
         List<Slot> slots = toRewrite.keySet().stream().sorted().toList();
         Map<Group, List<Slot>> byGroup = new EnumMap<>(Group.class);
         for (Group group : Group.values()) {
@@ -207,7 +278,11 @@ public class AssessmentGenerator {
                     multipleChoicePrompt(seniority, stories, code, concepts, planText, problems.toString()),
                     "multiple_choice", AssessmentSchema.multipleChoice(stories, code, concepts),
                     MAX_ANSWER_TOKENS, 0.3), LlmMultipleChoiceSet.class);
+        } catch (GenerationCancelledException e) {
+            throw e;
         } catch (RuntimeException e) {
+            // A cancel interrupts the model call, which then fails like any other call: that must stop the job.
+            GenerationCancelledException.throwIfInterrupted();
             log.warn("Rewriting {} questions failed; the earlier versions are kept", slots.size(), e);
             return;
         }
@@ -223,8 +298,18 @@ public class AssessmentGenerator {
                 if (candidate != null) {
                     remaining.addAll(MultipleChoiceChecks.softProblems(candidate));
                 }
+                SnippetVerifier.Verdict verdict = null;
+                if (remaining.isEmpty() && group == Group.CODE) {
+                    verdict = verifySnippet(plan, slot, candidate);
+                    if (verdict.status() == SnippetVerifier.Status.MISMATCH) {
+                        remaining.add(verdict.problem());
+                    }
+                }
                 if (remaining.isEmpty()) {
                     questions.set(slot, candidate);
+                    if (verdict != null) {
+                        verdicts.put(slot, verdict);
+                    }
                     log.info("Rewrote {}", slot);
                 } else {
                     log.info("The new version of {} is not used: {}", slot, String.join("; ", remaining));
@@ -233,7 +318,9 @@ public class AssessmentGenerator {
         }
     }
 
-    private List<GeneratedAssessment.CodingQuestion> writeCoding(Seniority seniority, QuestionPlan plan) {
+    private List<GeneratedAssessment.CodingQuestion> writeCoding(Seniority seniority, QuestionPlan plan,
+                                                                 GenerationProgress progress) {
+        progress.stage(GenerationStage.WRITING_CODING);
         LlmCodingSet output = llmClient.chat(new LlmClient.Prompt(SYSTEM_PROMPT, codingPrompt(seniority, plan),
                 "coding", AssessmentSchema.coding(AssessmentSchema.CODING_QUESTIONS), MAX_ANSWER_TOKENS, 0.3),
                 LlmCodingSet.class);
@@ -241,6 +328,7 @@ public class AssessmentGenerator {
                 || output.codingQuestions().stream().anyMatch(q -> q == null)) {
             throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
         }
+        progress.stage(GenerationStage.TESTING_CODING);
         List<GeneratedAssessment.CodingQuestion> coding = new ArrayList<>();
         for (int i = 0; i < AssessmentSchema.CODING_QUESTIONS; i++) {
             coding.add(toCodingQuestion(output.codingQuestions().get(i), plan.codingQuestions().get(i).difficulty()));
@@ -496,6 +584,12 @@ public class AssessmentGenerator {
             log.warn("The model wrote no reference solution or harness: the coding answer is graded by AI review only");
             return List.of();
         }
+        Optional<String> blocked = SourceGuard.violation(reference).or(() -> SourceGuard.violation(harness));
+        if (blocked.isPresent()) {
+            log.warn("The reference solution or harness uses a blocked API ({}), so the coding answer is graded by "
+                    + "AI review only", blocked.get());
+            return List.of();
+        }
         try {
             CodeRunner.Execution execution = codeRunner.execute(JudgeProgram.assemble(reference, harness), inputs);
             if (execution.compiled()) {
@@ -504,6 +598,8 @@ public class AssessmentGenerator {
             log.warn("The reference solution does not compile, so the coding answer is graded by AI review only:\n{}",
                     execution.compileError());
         } catch (RuntimeException e) {
+            // No stage follows this one, so an interrupted run is the last chance to notice a cancel.
+            GenerationCancelledException.throwIfInterrupted();
             log.warn("Could not run the reference solution: the coding answer is graded by AI review only", e);
         }
         return List.of();

@@ -125,11 +125,48 @@ class GradingServiceTest {
         assertThat(llm.prompts).isEmpty();
     }
 
+    @Test
+    void codeUsingABlockedApiIsNotRunButStillReviewed() {
+        CountingRunner runner = new CountingRunner();
+        GradingService guarded = new GradingService(llm, runner, null, null);
+        llm.review = new GradingService.CodeReview("Starts a process instead of adding.", 1);
+        String evil = STARTER.replace("return 0;",
+                "try { Runtime.getRuntime().exec(\"calc\"); } catch (Exception e) { } return a + b;");
+
+        AnswerEvaluation evaluation = new AnswerEvaluation(AnswerType.CODING, evil);
+        guarded.gradeCoding(evaluation, question(TESTS));
+
+        assertThat(runner.executions).isZero();
+        assertThat(evaluation.getStatus()).isEqualTo(GradingStatus.DONE);
+        assertThat(evaluation.getTestsPassed()).isZero();
+        assertThat(evaluation.getTestsTotal()).isEqualTo(3);
+        assertThat(evaluation.getQualityScore()).isEqualTo(1);
+        assertThat(llm.prompts).hasSize(1);
+        assertThat(llm.lastPrompt()).contains("Your code uses a blocked API (Runtime.getRuntime, for starting "
+                + "processes), so the tests were not run.");
+    }
+
     private AnswerEvaluation grade(String code, List<TestCase> tests) {
         AnswerEvaluation evaluation = new AnswerEvaluation(AnswerType.CODING, code);
-        service.gradeCoding(evaluation, new CodingQuestion("Sum", "Easy", "Return a + b.", List.of("a", "b"),
-                List.of(new Example("1\n2", "3")), "|a|, |b| <= 100", STARTER, HARNESS, CORRECT, tests));
+        service.gradeCoding(evaluation, question(tests));
         return evaluation;
+    }
+
+    private static CodingQuestion question(List<TestCase> tests) {
+        return new CodingQuestion("Sum", "Easy", "Return a + b.", List.of("a", "b"),
+                List.of(new Example("1\n2", "3")), "|a|, |b| <= 100", STARTER, HARNESS, CORRECT, tests);
+    }
+
+    /** The real runner, counting how often code is run. */
+    private static final class CountingRunner extends CodeRunner {
+
+        int executions;
+
+        @Override
+        public Execution execute(String source, List<String> inputs) {
+            executions++;
+            return super.execute(source, inputs);
+        }
     }
 
     private static final class FakeLlm extends LlmClient {

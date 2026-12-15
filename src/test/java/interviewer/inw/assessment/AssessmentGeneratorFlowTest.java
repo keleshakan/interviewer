@@ -19,10 +19,12 @@ import interviewer.inw.llm.LlmException;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.IntStream;
@@ -46,6 +48,11 @@ class AssessmentGeneratorFlowTest {
     private Function<String, String[]> rewrittenAnswers = id -> new String[] {"correct " + id, "x", "y", "z"};
     private boolean reviewFails;
     private boolean rewriteFails;
+    /** Runs when the fake receives the rewrite or review call, before it answers. */
+    private Runnable onRewrite;
+    private Runnable onReview;
+    /** The key of questions whose key is not "correct <id>", for the fake reviewer. */
+    private final Map<String, String> correctAnswers = new HashMap<>();
 
     private int writeCalls;
     private final FakeLlm llm = new FakeLlm(this::answer);
@@ -193,6 +200,169 @@ class AssessmentGeneratorFlowTest {
                 .contains("C2?");
     }
 
+    @Test
+    void correctSnippetsCostNoExtraModelCall() {
+        code.set(0, snippetQuestion("C1", "System.out.println(1 + 2);", "3", "12", "4", "5"));
+
+        GeneratedAssessment assessment = generator(true).generate(Seniority.MID, runnablePlan(Seniority.MID));
+
+        assertThat(llm.prompts).extracting(LlmClient.Prompt::schemaName)
+                .containsExactly("multiple_choice", "review", "coding");
+        MultipleChoiceQuestion c1 = assessment.multipleChoiceQuestions().getFirst();
+        assertThat(c1.options().get(c1.correctOptionIndex())).isEqualTo("3");
+    }
+
+    @Test
+    void aCodeQuestionWithAWrongKeyIsRewrittenFirstAndTheCorrectedVersionIsUsed() {
+        code.set(0, snippetQuestion("C1", "System.out.println(1 + 2);", "4", "3", "12", "5"));
+        flagged.addAll(List.of("S1?", "S2?", "S3?", "K1?"));
+        // The rewritten snippet prints 1, and so does its key.
+        rewrittenAnswers = id -> new String[] {"1", "2", "3", "4"};
+
+        GeneratedAssessment assessment = generator(true).generate(Seniority.MID, runnablePlan(Seniority.MID));
+
+        LlmClient.Prompt rewrite = llm.prompts.get(2);
+        // Rule problems and mismatches come before review flags, so the code question is among the 4 rewrites.
+        assertThat(groupSizes(rewrite)).containsEntry("codeQuestions", 1);
+        assertThat(rewrite.user()).contains("codeQuestions 1 (earlier version: \"C1?\"): the correct answer is "
+                + "wrong: running this code prints \"3\"");
+        MultipleChoiceQuestion c1 = assessment.multipleChoiceQuestions().getFirst();
+        assertThat(c1.question()).isEqualTo("new-codeQuestions-1?");
+        assertThat(c1.options().get(c1.correctOptionIndex())).isEqualTo("1");
+    }
+
+    @Test
+    void aKeyThatStaysWrongIsSwappedForTheAnswerTheRunProves() {
+        code.set(0, snippetQuestion("C1", "System.out.println(1 + 2);", "4", "3", "12", "5"));
+        // The rewrite is wrong again (it prints 1, its key says 2), so it is not used.
+        rewrittenAnswers = id -> new String[] {"2", "1", "3", "4"};
+
+        GeneratedAssessment assessment = generator(false).generate(Seniority.MID, runnablePlan(Seniority.MID));
+
+        assertThat(llm.prompts).extracting(LlmClient.Prompt::schemaName)
+                .containsExactly("multiple_choice", "multiple_choice", "coding");
+        MultipleChoiceQuestion c1 = assessment.multipleChoiceQuestions().getFirst();
+        assertThat(c1.question()).isEqualTo("C1?");
+        assertThat(c1.options()).containsExactlyInAnyOrder("3", "4", "12", "5");
+        assertThat(c1.options().get(c1.correctOptionIndex())).isEqualTo("3");
+        assertThat(c1.explanation()).isEqualTo("Running this code prints: 3.");
+    }
+
+    @Test
+    void aKeyThatStaysWrongWithoutAMatchingWrongAnswerFailsTheAssessment() {
+        code.set(0, snippetQuestion("C1", "int a = 0;\nSystem.out.println(10 / a);", "0", "10", "Infinity", "NaN"));
+        rewrittenAnswers = id -> new String[] {"2", "1", "3", "4"};
+
+        assertThatThrownBy(() -> generator(false).generate(Seniority.MID, runnablePlan(Seniority.MID)))
+                .isInstanceOf(AssessmentGenerationException.class)
+                .hasMessage("The model returned a question with a wrong answer. Please try again.");
+        assertThat(llm.prompts.get(1).user())
+                .contains("the correct answer is wrong: this code throws ArithmeticException");
+    }
+
+    @Test
+    void theSnippetCheckRunsWithoutTheReview() {
+        code.set(2, snippetQuestion("C3", "System.out.println(\"a\" + 1 + 2);", "a3", "a12", "3a", "12a"));
+        rewrittenAnswers = id -> new String[] {"1", "2", "3", "4"};
+
+        GeneratedAssessment assessment = generator(false).generate(Seniority.SENIOR, runnablePlan(Seniority.SENIOR));
+
+        assertThat(llm.prompts).extracting(LlmClient.Prompt::schemaName)
+                .containsExactly("multiple_choice", "multiple_choice", "coding");
+        assertThat(llm.prompts.get(1).user()).contains("codeQuestions 1 (earlier version: \"C3?\"): the correct "
+                + "answer is wrong: running this code prints \"a12\"");
+        assertThat(assessment.multipleChoiceQuestions()).extracting(MultipleChoiceQuestion::question)
+                .contains("new-codeQuestions-1?").doesNotContain("C3?");
+    }
+
+    @Test
+    void everyStageIsReportedInOrder() {
+        flagged.add("S2?");
+        List<GenerationStage> stages = new ArrayList<>();
+
+        generator(true).generate(Seniority.MID, stages::add);
+
+        assertThat(stages).containsExactly(GenerationStage.values());
+    }
+
+    @Test
+    void stagesThatDoNotRunAreNotReported() {
+        List<GenerationStage> stages = new ArrayList<>();
+
+        generator(false).generate(Seniority.MID, stages::add);
+
+        assertThat(stages).containsExactly(GenerationStage.WRITING_QUESTIONS, GenerationStage.CHECKING_QUESTIONS,
+                GenerationStage.WRITING_CODING, GenerationStage.TESTING_CODING);
+    }
+
+    @Test
+    void aCancelStopsTheGenerationAtTheNextStage() {
+        flagged.add("S2?");
+        GenerationProgress cancelAtRewrite = stage -> {
+            if (stage == GenerationStage.REWRITING) {
+                throw new GenerationCancelledException();
+            }
+        };
+
+        assertThatThrownBy(() -> generator(true).generate(Seniority.MID, cancelAtRewrite))
+                .isInstanceOf(GenerationCancelledException.class);
+        assertThat(llm.prompts).extracting(LlmClient.Prompt::schemaName).containsExactly("multiple_choice", "review");
+    }
+
+    @Test
+    void aCancelDuringTheRewriteOrReviewIsNotSwallowed() {
+        flagged.add("S2?");
+        onRewrite = () -> {
+            throw new GenerationCancelledException();
+        };
+        assertThatThrownBy(() -> generator(true).generate(Seniority.MID))
+                .isInstanceOf(GenerationCancelledException.class);
+
+        // A cancel interrupts the thread; the model call then fails like any other call.
+        onRewrite = () -> {
+            Thread.currentThread().interrupt();
+            throw new LlmException("The request to the model was interrupted.");
+        };
+        try {
+            assertThatThrownBy(() -> generator(true).generate(Seniority.MID))
+                    .isInstanceOf(GenerationCancelledException.class);
+        } finally {
+            Thread.interrupted();
+        }
+
+        onRewrite = null;
+        onReview = () -> {
+            Thread.currentThread().interrupt();
+            throw new LlmException("The request to the model was interrupted.");
+        };
+        try {
+            assertThatThrownBy(() -> generator(true).generate(Seniority.MID))
+                    .isInstanceOf(GenerationCancelledException.class);
+            assertThat(llm.prompts).extracting(LlmClient.Prompt::schemaName)
+                    .containsExactly("multiple_choice", "review");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    /** A random plan whose three code questions are of the kinds the snippet check runs. */
+    private static QuestionPlan runnablePlan(Seniority level) {
+        QuestionPlan plan = QuestionPlan.random(level, new Random(1));
+        List<String> kinds = List.of("predict the output", "trace a value", "compile or run outcome");
+        List<QuestionPlan.CodeQuestion> codeQuestions = IntStream.range(0, 3)
+                .mapToObj(i -> new QuestionPlan.CodeQuestion(plan.codeQuestions().get(i).topic(),
+                        QuestionKinds.byName(kinds.get(i)), plan.codeQuestions().get(i).theme()))
+                .toList();
+        return new QuestionPlan(plan.storyQuestions(), codeQuestions, plan.conceptQuestions(),
+                plan.codingQuestions());
+    }
+
+    private LlmCodeQuestion snippetQuestion(String id, String snippet, String... answers) {
+        correctAnswers.put(id, answers[0]);
+        return new LlmCodeQuestion("Java Language", "predict the output", snippet, id + "?", "the printed output",
+                "Because.", answers[0], wrong(id, answers));
+    }
+
     private AssessmentGenerator generator(boolean review) {
         llm.prompts.clear();
         writeCalls = 0;
@@ -205,6 +375,9 @@ class AssessmentGeneratorFlowTest {
                 if (writeCalls++ == 0) {
                     return new LlmMultipleChoiceSet(List.copyOf(stories), List.copyOf(code), List.copyOf(concepts));
                 }
+                if (onRewrite != null) {
+                    onRewrite.run();
+                }
                 if (rewriteFails) {
                     throw new LlmException("down");
                 }
@@ -215,6 +388,9 @@ class AssessmentGeneratorFlowTest {
                         rewritten(sizes, "conceptQuestions", id -> concept(id, rewrittenAnswers.apply(id))));
             }
             case "review" -> {
+                if (onReview != null) {
+                    onReview.run();
+                }
                 if (reviewFails) {
                     throw new LlmException("down");
                 }
@@ -225,7 +401,8 @@ class AssessmentGeneratorFlowTest {
                     String question = block.lines().filter(l -> l.startsWith("Question: ")).findFirst().orElseThrow()
                             .substring("Question: ".length());
                     String id = question.substring(0, question.length() - 1);
-                    reviews.add(new LlmReview("r", QuestionReviewerTest.letterOf(text, n, "correct " + id),
+                    reviews.add(new LlmReview("r", QuestionReviewerTest.letterOf(text, n,
+                            correctAnswers.getOrDefault(id, "correct " + id)),
                             List.of(), false, flagged.contains(question)));
                 }
                 return new LlmReviews(reviews);

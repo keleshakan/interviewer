@@ -82,6 +82,17 @@ class AssessmentGeneratorTest {
     }
 
     @Test
+    void aReferenceUsingABlockedApiIsNotRunAndGivesNoTests() {
+        String deleting = DIVIDE.replace("return a / b;", "new java.io.File(\"x\").delete(); return a / b;");
+
+        CodingQuestion question = generator.toCodingQuestion(coding(
+                List.of(new LlmExample("6\n3", "2")), deleting, List.of("10\n2", "9\n3", "7\n7")), "Easy");
+
+        assertThat(question.testCases()).isEmpty();
+        assertThat(question.examples()).containsExactly(new Example("6\n3", "2"));
+    }
+
+    @Test
     void tooFewUsableTestsGiveNoTests() {
         // Only "6 3" and "10 2" run; the rest divide by zero.
         CodingQuestion question = generator.toCodingQuestion(coding(

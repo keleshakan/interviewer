@@ -21,7 +21,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -55,7 +54,7 @@ public class GradingService {
             "qualityScore", integerBetween(0, 10, "0 = does not solve the problem, 10 = correct, efficient and clean")));
 
     /** One thread: LlmClient sends one request at a time anyway. Daemon, so it never blocks shutdown. */
-    private final ExecutorService executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(20), Thread.ofPlatform().name("grading-", 0).daemon().factory());
 
     private final LlmClient llmClient;
@@ -95,6 +94,14 @@ public class GradingService {
                         .flatMap(type -> result.getEvaluations().stream().filter(e -> e.getType() == type).limit(1))
                         .map(e -> EvaluationView.Part.of(result, e))
                         .toList(), AssessmentPoints.total(result)));
+    }
+
+    /**
+     * How many results are waiting for or being graded. Generation shares the model with grading, so the
+     * generation page uses this to explain a slow start.
+     */
+    public int backlog() {
+        return executor.getQueue().size() + executor.getActiveCount();
     }
 
     @PreDestroy
@@ -203,6 +210,12 @@ public class GradingService {
         List<GeneratedAssessment.TestCase> tests = Objects.requireNonNullElse(question.testCases(), List.of());
         if (tests.isEmpty() || !codeRunner.isAvailable()) {
             return null;
+        }
+        // Only the candidate's part is screened: the harness was screened at generation, Judge is the server's own.
+        Optional<String> blocked = SourceGuard.violation(code);
+        if (blocked.isPresent()) {
+            return new TestOutcome(0, tests.size(),
+                    "Your code uses a blocked API (" + blocked.get() + "), so the tests were not run.", null);
         }
         CodeRunner.Execution execution = codeRunner.execute(JudgeProgram.assemble(code, question.harness()),
                 tests.stream().map(GeneratedAssessment.TestCase::input).toList());

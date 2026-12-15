@@ -15,14 +15,27 @@ const SECTION_NAMES = { mc: 'multiple-choice questions', coding: 'first coding q
 const TIME_KEYS = { mc: 'multipleChoice', coding: 'coding', coding2: 'secondCoding' };
 // The coding sections, in order; their answers are codingAnswers[0] and [1].
 const CODING_SECTIONS = ['coding', 'coding2'];
+// Keyboard shortcuts for the multiple-choice options: a-d or 1-4.
+const OPTION_KEYS = ['abcd', '1234'];
+// Input types that take typed text; shortcuts are off while one of them has the focus.
+const NON_TEXT_INPUT_TYPES = ['radio', 'checkbox', 'button', 'submit', 'reset'];
 
 function formatSeconds(seconds) {
     const s = Math.max(0, Math.round(seconds));
     return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
 
+/** Whether typing into this element must not trigger keyboard shortcuts. */
+function isTextTarget(el) {
+    if (!el || !el.tagName) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return tag === 'INPUT' && !NON_TEXT_INPUT_TYPES.includes((el.type || '').toLowerCase());
+}
+
 const AssessmentComponent = {
-    components: { AppNavbar },
+    components: { AppNavbar, CodeEditor },
     template: `
         <div class="main-app">
             <app-navbar></app-navbar>
@@ -50,28 +63,34 @@ const AssessmentComponent = {
                         </div>
                     </div>
 
+                    <div class="sr-only" aria-live="assertive" aria-atomic="true">{{ liveMessage }}</div>
+
                     <div v-if="loading" class="info-section loading-box">
                         <div class="spinner"></div>
                         <h3>Generating your assessment…</h3>
+                        <div v-if="genStatus" class="generation-status">
+                            <p aria-live="polite" aria-atomic="true"><strong>{{ genStageText }}</strong></p>
+                            <p class="generation-meta">Elapsed {{ genElapsed }}<span v-if="genStatus.typicalSeconds"> · usually about {{ genTypical }}</span></p>
+                            <p v-if="genStatus.modelBusy" class="generation-meta">The model is busy grading another assessment.</p>
+                        </div>
                         <p>The AI is writing 10 multiple-choice and 2 coding questions. On a local model this can take a few minutes.</p>
                         <p v-if="levelMinutes">Once it's ready you'll have {{ levelMinutes.total }} minutes: {{ levelMinutes.mc }} for the multiple-choice
                             questions and {{ levelMinutes.coding }} for each coding question.
                             The clock starts when the questions appear.</p>
-                        <p>Once the questions appear, stay on this tab: switching to another tab or application is
-                            detected. The first time you leave you get a warning; the second time, the assessment is
-                            submitted and finished with the answers you have given so far.</p>
+                        <button class="btn btn-secondary" :disabled="cancelling" @click="cancelGeneration">Cancel</button>
                     </div>
 
                     <div v-else-if="error" class="info-section">
                         <div class="alert alert-error"><span class="alert-icon">⚠️</span>{{ error }}</div>
                         <div class="page-actions">
                             <button class="btn btn-secondary" @click="$router.push('/interview/seniority')">Change Level</button>
-                            <button class="btn btn-primary btn-inline" @click="loadAssessment">Try Again</button>
+                            <button v-if="conflict" class="btn btn-primary btn-inline" :disabled="cancelling" @click="replaceGeneration">Cancel it and start {{ level.label }}</button>
+                            <button v-else class="btn btn-primary btn-inline" @click="loadAssessment">Try Again</button>
                         </div>
                     </div>
 
                     <template v-else-if="assessment">
-                        <nav class="stepper">
+                        <nav class="stepper" aria-label="Assessment sections">
                             <button v-for="(step, si) in steps" :key="step.key" type="button" class="step"
                                     :class="{ active: section === step.key, done: step.done }"
                                     :aria-label="step.label + ': ' + step.meta"
@@ -95,12 +114,13 @@ const AssessmentComponent = {
                         <div v-if="checkInError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ checkInError }}</div>
 
                         <section v-if="section === 'mc'" class="info-section">
-                            <div class="question-nav">
+                            <nav class="question-nav" aria-label="Questions">
                                 <button v-for="(q, i) in questions" :key="i" type="button" class="question-dot"
-                                        :class="dotClass(i)" :disabled="!canOpenQuestion(i)" @click="openQuestion(i)">
+                                        :class="dotClass(i)" :disabled="!canOpenQuestion(i)" @click="openQuestion(i)"
+                                        :aria-label="dotLabel(i)" :aria-current="i === mcIndex ? 'step' : null">
                                     {{ i + 1 }}
                                 </button>
-                            </div>
+                            </nav>
 
                             <div class="question-header">
                                 <span class="question-count">Question {{ mcIndex + 1 }} of {{ questions.length }}</span>
@@ -131,7 +151,7 @@ const AssessmentComponent = {
                                 <div class="page-footer">
                                     <button type="button" class="btn btn-secondary" :disabled="advancing"
                                             @click="confirmingAdvance = false">Cancel</button>
-                                    <button type="button" class="btn btn-primary btn-inline" :disabled="advancing"
+                                    <button ref="advanceConfirm" type="button" class="btn btn-primary btn-inline" :disabled="advancing"
                                             @click="advanceSection">{{ advancing ? 'Saving…' : 'Yes, continue' }}</button>
                                 </div>
                             </div>
@@ -139,7 +159,12 @@ const AssessmentComponent = {
                             <div v-else class="page-footer">
                                 <button type="button" class="btn btn-secondary" :disabled="mcIndex === 0"
                                         @click="openQuestion(mcIndex - 1)">← Back</button>
-                                <span v-if="!result && !isAnswered(mcIndex)" class="footer-hint">Select an answer to continue</span>
+                                <span class="footer-hint">
+                                    <span v-if="!result && !isAnswered(mcIndex)" class="footer-hint-line">Select an answer to continue</span>
+                                    <span v-if="!result" class="footer-hint-line"><kbd>A</kbd>–<kbd>D</kbd> or <kbd>1</kbd>–<kbd>4</kbd>
+                                        to choose, <kbd>Enter</kbd> for next</span>
+                                    <span v-else class="footer-hint-line"><kbd>Enter</kbd> for next</span>
+                                </span>
                                 <button type="button" class="btn btn-primary btn-inline"
                                         :disabled="!result && !isAnswered(mcIndex)" @click="nextFromQuestion">
                                     {{ mcIndex < questions.length - 1 ? 'Next →' : 'Continue to Coding →' }}
@@ -168,13 +193,14 @@ const AssessmentComponent = {
                                     <p class="prewrap constraints">{{ codingProblem.constraints }}</p>
                                 </div>
                                 <div class="editor-panel">
-                                    <p class="label">Your solution (Java)</p>
-                                    <p v-if="!result" class="editor-hint">
+                                    <label class="label" :for="'code-' + codingIndex">Your solution (Java)</label>
+                                    <p v-if="!result" id="editor-hint" class="editor-hint">
                                         Implement the method in <code>class Solution</code>. Don't add a main method or
                                         read input<span v-if="codingProblem.hasTests">: your class is run against hidden tests</span>.
+                                        Tab indents and Shift+Tab outdents; press Esc, then Tab, to leave the editor.
                                     </p>
-                                    <textarea class="code-editor" v-model="codingAnswers[codingIndex]" spellcheck="false"
-                                              @keydown.tab="insertTab" :readonly="!!result"></textarea>
+                                    <code-editor :id="'code-' + codingIndex" :describedby="result ? null : 'editor-hint'"
+                                                 v-model="codingAnswers[codingIndex]" :readonly="!!result"></code-editor>
                                 </div>
                             </div>
 
@@ -188,7 +214,7 @@ const AssessmentComponent = {
                                 <div class="page-footer">
                                     <button type="button" class="btn btn-secondary" :disabled="advancing"
                                             @click="confirmingAdvance = false">Cancel</button>
-                                    <button type="button" class="btn btn-primary btn-inline" :disabled="advancing"
+                                    <button ref="advanceConfirm" type="button" class="btn btn-primary btn-inline" :disabled="advancing"
                                             @click="advanceSection">{{ advancing ? 'Saving…' : 'Yes, continue' }}</button>
                                 </div>
                             </div>
@@ -324,6 +350,11 @@ const AssessmentComponent = {
             result: null,
             evaluation: null,
             pollTimer: null,
+            genTimer: null,
+            destroyed: false,
+            conflict: false,
+            genStatus: null,
+            cancelling: false,
             pollId: 0,
             pollTimedOut: false,
             // The current section's clock, from the server: { section, deadline, serverNow, limits }.
@@ -353,12 +384,33 @@ const AssessmentComponent = {
             focusReports: Promise.resolve(),
             // The second leave is ending the assessment (see endForLeaving).
             endingForLeaving: false,
-            endError: ''
+            endError: '',
+            // Read out by screen readers (assertive live region): the 5-minute and 1-minute time warnings.
+            liveMessage: '',
+            // Which time warnings were already given in the current section.
+            timeWarnings: { warning: false, urgent: false }
         };
+    },
+    watch: {
+        confirmingAdvance(open) {
+            if (open) this.$nextTick(() => this.$refs.advanceConfirm && this.$refs.advanceConfirm.focus());
+        }
     },
     computed: {
         level() {
             return SENIORITY_LEVELS.find(l => l.value === this.$route.query.level) || null;
+        },
+        genStageText() {
+            const g = this.genStatus;
+            if (!g) return '';
+            if (g.status === 'QUEUED') return g.queuePosition ? `Waiting in queue, position ${g.queuePosition}` : 'Waiting in queue';
+            return g.stageLabel || 'Working…';
+        },
+        genElapsed() {
+            return formatSeconds(this.genStatus ? this.genStatus.elapsedSeconds : 0);
+        },
+        genTypical() {
+            return Math.max(1, Math.round(this.genStatus.typicalSeconds / 60)) + ' min';
         },
         levelMinutes() {
             return limitMinutes(this.timeLimits, this.level.value);
@@ -513,15 +565,75 @@ const AssessmentComponent = {
             this.focusReports = Promise.resolve();
             this.endingForLeaving = false;
             this.endError = '';
+            this.liveMessage = '';
+            this.genStatus = null;
+            this.cancelling = false;
+            this.conflict = false;
+            this.stopGeneration();
             try {
-                const response = await fetch('/api/assessment?level=' + encodeURIComponent(this.level.value), {
+                // The server resumes a same-level job (200) or starts a new one (202).
+                const response = await fetch('/api/assessment/generation?level=' + encodeURIComponent(this.level.value), {
                     method: 'POST',
                     credentials: 'include'
                 });
                 if (this.handleUnauthorized(response)) return;
-                const data = await response.json();
+                const data = await response.json().catch(() => ({}));
+                if (this.destroyed) return;
                 if (!response.ok) {
-                    this.error = data.message || 'Could not generate the assessment.';
+                    this.error = data.message || 'Could not prepare the assessment.';
+                    this.conflict = response.status === 409;
+                    this.loading = false;
+                    return;
+                }
+                this.onGenerationStatus(data);
+            } catch (e) {
+                console.error('Assessment error:', e);
+                this.error = 'Could not reach the server. Please try again.';
+                this.loading = false;
+            }
+        },
+        onGenerationStatus(status) {
+            if (this.destroyed) return;
+            this.genStatus = status;
+            if (status.status === 'DONE') {
+                this.startAssessment();
+            } else if (status.status === 'FAILED' || status.status === 'CANCELLED') {
+                this.error = status.message || (status.status === 'CANCELLED'
+                    ? 'The assessment preparation was cancelled.' : 'Could not generate the assessment.');
+                this.loading = false;
+            } else {
+                this.genTimer = setTimeout(() => this.pollGeneration(), 2000);
+            }
+        },
+        async pollGeneration() {
+            this.genTimer = null;
+            try {
+                const response = await fetch('/api/assessment/generation', { credentials: 'include' });
+                if (this.destroyed) return;
+                if (this.handleUnauthorized(response)) return;
+                const data = await response.json().catch(() => ({}));
+                if (this.destroyed) return;
+                if (!response.ok) {
+                    this.error = data.message || 'Could not check the assessment progress.';
+                    this.loading = false;
+                    return;
+                }
+                this.onGenerationStatus(data);
+            } catch (e) {
+                // A network hiccup: keep polling.
+                console.error('Generation status error:', e);
+                if (this.destroyed) return;
+                this.genTimer = setTimeout(() => this.pollGeneration(), 2000);
+            }
+        },
+        async startAssessment() {
+            if (this.destroyed) return;
+            try {
+                const response = await fetch('/api/assessment/start', { method: 'POST', credentials: 'include' });
+                if (this.handleUnauthorized(response)) return;
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    this.error = data.message || 'Could not start the assessment.';
                     return;
                 }
                 this.assessment = data;
@@ -529,11 +641,37 @@ const AssessmentComponent = {
                 this.codingAnswers = data.codingQuestions.map(q => q.starterCode || '');
                 this.applyTiming(data.timing);
             } catch (e) {
-                console.error('Assessment error:', e);
+                console.error('Assessment start error:', e);
                 this.error = 'Could not reach the server. Please try again.';
             } finally {
                 this.loading = false;
             }
+        },
+        async replaceGeneration() {
+            this.cancelling = true;
+            try {
+                const response = await fetch('/api/assessment/generation', { method: 'DELETE', credentials: 'include' });
+                if (this.handleUnauthorized(response)) return;
+            } catch (e) {
+                console.error('Cancel error:', e);
+            }
+            this.cancelling = false;
+            this.loadAssessment();
+        },
+        async cancelGeneration() {
+            this.cancelling = true;
+            this.stopGeneration();
+            try {
+                const response = await fetch('/api/assessment/generation', { method: 'DELETE', credentials: 'include' });
+                if (this.handleUnauthorized(response)) return;
+            } catch (e) {
+                console.error('Cancel error:', e);
+            }
+            this.$router.push('/interview/seniority');
+        },
+        stopGeneration() {
+            clearTimeout(this.genTimer);
+            this.genTimer = null;
         },
         /** @param auto true when the time ran out (a click passes an event instead) */
         async submit(auto) {
@@ -624,6 +762,9 @@ const AssessmentComponent = {
             }
         },
         applyTiming(timing) {
+            if (!this.timing || this.timing.section !== timing.section) {
+                this.timeWarnings = { warning: false, urgent: false };
+            }
             this.timing = timing;
             this.clockOffset = timing.serverNow - Date.now();
             this.now = Date.now();
@@ -670,9 +811,33 @@ const AssessmentComponent = {
             if (!this.timed || this.advancing || this.submitting) return;
             if (this.remainingMs === 0) {
                 this.timeUp();
-            } else if (this.now - this.lastCheckInAt >= CHECK_IN_INTERVAL_MS) {
+                return;
+            }
+            this.announceTimeLeft();
+            if (this.now - this.lastCheckInAt >= CHECK_IN_INTERVAL_MS) {
                 this.checkIn();
             }
+        },
+        /**
+         * Tells screen reader users once per section when 5 minutes and when 1 minute are left. A warning is skipped
+         * when the section is not longer than its threshold (assessment.time-scale can make sections that short).
+         */
+        announceTimeLeft() {
+            const remaining = this.remainingMs;
+            const limitMs = this.timing.limits[TIME_KEYS[this.timing.section]] * 1000;
+            let threshold = null;
+            if (remaining <= TIMER_URGENT_MS) {
+                threshold = 'urgent';
+                // Once one minute is left, the 5-minute warning is out of date.
+                if (!this.timeWarnings.urgent) this.timeWarnings.warning = true;
+            } else if (remaining <= TIMER_WARNING_MS) {
+                threshold = 'warning';
+            }
+            if (!threshold || this.timeWarnings[threshold]) return;
+            this.timeWarnings[threshold] = true;
+            if (limitMs <= (threshold === 'urgent' ? TIMER_URGENT_MS : TIMER_WARNING_MS)) return;
+            const minutes = Math.max(1, Math.ceil(remaining / 60000));
+            this.liveMessage = `${minutes} ${minutes === 1 ? 'minute' : 'minutes'} left for the ${this.sectionName}.`;
         },
         timeUp() {
             const current = this.timing.section;
@@ -889,15 +1054,45 @@ const AssessmentComponent = {
                 'option-wrong': oi === this.currentResult.yourAnswer && !this.currentResult.correct
             };
         },
-        insertTab(event) {
-            // After submitting, the editor is read-only: let Tab move focus as usual.
-            if (this.result) return;
+        /** What a screen reader says for question dot {@code index}. */
+        dotLabel(index) {
+            let state;
+            if (this.result) {
+                state = this.result.multipleChoiceResults[index].correct ? 'correct' : 'incorrect';
+            } else if (index === this.mcIndex) {
+                state = 'current';
+            } else if (!this.canOpenQuestion(index)) {
+                state = 'locked';
+            } else {
+                state = this.isAnswered(index) ? 'answered' : 'not answered';
+            }
+            return `Question ${index + 1}, ${state}`;
+        },
+        /**
+         * Multiple-choice shortcuts: A-D or 1-4 choose an option, Enter goes to the next question. Off while typing,
+         * while a dialog or confirmation is open, and with Ctrl, Alt or Meta.
+         */
+        onShortcut(event) {
+            if (!this.assessment || this.section !== 'mc') return;
+            if (this.awayWarning || this.confirmingAdvance || this.advancing || this.endingForLeaving) return;
+            if (!event.key || event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return;
+            const target = event.target;
+            if (isTextTarget(target)) return;
+            if (event.key === 'Enter') {
+                // A focused button or link handles Enter itself.
+                if (event.repeat || (target.closest && target.closest('button, a, summary'))) return;
+                if (this.result || this.isAnswered(this.mcIndex)) {
+                    event.preventDefault();
+                    this.nextFromQuestion();
+                }
+                return;
+            }
+            if (this.result || event.key.length !== 1) return;
+            const key = event.key.toLowerCase();
+            const index = OPTION_KEYS.map(keys => keys.indexOf(key)).find(i => i !== -1);
+            if (index === undefined || index >= this.currentQuestion.options.length) return;
             event.preventDefault();
-            const el = event.target;
-            const start = el.selectionStart;
-            const answer = this.codingAnswers[this.codingIndex];
-            this.codingAnswers[this.codingIndex] = answer.slice(0, start) + '    ' + answer.slice(el.selectionEnd);
-            this.$nextTick(() => { el.selectionStart = el.selectionEnd = start + 4; });
+            this.mcAnswers[this.mcIndex] = index;
         },
         warnBeforeUnload(event) {
             if (this.inProgress) {
@@ -929,13 +1124,17 @@ const AssessmentComponent = {
         window.addEventListener('blur', this.onFocusLost);
         window.addEventListener('focus', this.onFocusBack);
         document.addEventListener('visibilitychange', this.onVisibilityChange);
+        document.addEventListener('keydown', this.onShortcut);
     },
     unmounted() {
+        this.destroyed = true;
         window.removeEventListener('beforeunload', this.warnBeforeUnload);
         window.removeEventListener('blur', this.onFocusLost);
         window.removeEventListener('focus', this.onFocusBack);
         document.removeEventListener('visibilitychange', this.onVisibilityChange);
+        document.removeEventListener('keydown', this.onShortcut);
         this.stopPolling();
+        this.stopGeneration();
         this.stopTicking();
     }
 };
