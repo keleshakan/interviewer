@@ -36,7 +36,7 @@ defines the `Clock` bean (`Clock.systemUTC()`).
 
 | Package | Owns | Main classes |
 |---|---|---|
-| `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (create, advance, submit, time limits; holds `StoredAssessment` in the session), `AssessmentGenerator` (prompt, validation, option shuffling, builds hidden tests), `AssessmentSchema` (JSON schemas for the multiple-choice, coding and review calls, question counts, fixed `TOPICS`), `MultipleChoiceChecks` (rule checks of a question), `QuestionReviewer` (blind review by the model), `QuestionPlan` (random topics, kinds, story settings, coding patterns), `CodeThemes` (per-level code-snippet themes), `CodingPatterns` (per-level LeetCode difficulty and algorithm patterns), `GeneratedAssessment` (server-side model incl. secrets), `Seniority` (levels, production time limits, prompt guidance), `Section` (mc / coding / coding2), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
+| `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (create, advance, submit, time limits; holds `StoredAssessment` in the session), `AssessmentGenerator` (prompt, validation, option shuffling, builds hidden tests), `AssessmentSchema` (JSON schemas for the multiple-choice, coding and review calls, question counts, fixed `TOPICS`), `QuestionKinds` (the kinds of questions and their instructions), `MultipleChoiceChecks` (rule checks of a question), `QuestionReviewer` (blind review by the model), `QuestionPlan` (random topics, kinds, story settings, coding patterns), `CodeThemes` (per-level code-snippet themes), `CodingPatterns` (per-level LeetCode difficulty and algorithm patterns), `GeneratedAssessment` (server-side model incl. secrets), `Seniority` (levels, production time limits, prompt guidance), `Section` (mc / coding / coding2), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
 | `grading` | Grading coding answers, running code, polling endpoint | `GradingService` (single-thread background executor), `CodeRunner` (compile + run in child JVMs), `JudgeProgram` (assembles `Solution` + hidden harness + `Judge` helper from `resources/judge/Judge.java.txt`), `GradingScores` (score formulas), `EvaluationView` (what the browser sees), `GradingController`, `GradingCleanup` (marks interrupted grading FAILED at startup) |
 | `learning` | Persisted results and the "Learn from Mistakes" overview | Entities `AssessmentResult`, `QuestionAttempt`, `AnswerEvaluation`; repositories `AssessmentResultRepository`, `QuestionAttemptRepository`, `AnswerEvaluationRepository`; `LearningService`, `LearningController`, `LearningOverview`; `SectionSeconds`, `FocusLoss`, `AssessmentPoints` (points out of 100), `GradedQuestion`, enums `AnswerType`, `GradingStatus` |
 | `llm` | The only way to call the model | `LlmClient` (`Prompt` record, one request at a time, JSON-schema output), `JsonSchemas` (schema builder helpers), `LlmException` (message is safe to show users) |
@@ -73,19 +73,23 @@ section 12).
    - `QuestionPlan.random` picks a distinct topic per question (from `AssessmentSchema.TOPICS`), question kinds,
      code themes (`CodeThemes.forLevel`), story setting/role/opening, and the coding questions' difficulty and two different
      algorithm patterns (`CodingPatterns`).
-   - Call 1 (`AssessmentSchema.multipleChoice(5, 3, 2)`, max 6000 tokens, temperature 0.3): 5 story, 3 code and
-     2 concept questions. Each question's fields come in this order: `question`, `answerFormat` (what all four
+   - Call 1 (`AssessmentSchema.multipleChoice(3, 3, 4)`, max 6000 tokens, temperature 0.3): 3 story, 3 code and
+     4 concept questions (30% narrative, 70% direct). Each question's fields come in this order: `question`, `answerFormat` (what all four
      answers are), `explanation` (the answer worked out first), `correctAnswer`, then 3 `wrongAnswers` as
-     `{mistake, answer}`: each wrong answer starts from a concrete misconception, so it is about the question.
+     `{mistake, answer}`: each wrong answer is a near miss built from a concrete misconception, so it is about the
+     question and cannot be ruled out just for being off-topic.
    - Checks: `MultipleChoiceChecks` (3 distinct non-empty wrong answers, no "all/none of the above", no letters or
-     positions, no correct answer that gives itself away by length, code present). Then, if
-     `assessment.review.enabled`, `QuestionReviewer` makes one call (temperature 0) in which the model solves all
-     10 blind and names unrelated options and ambiguous questions. Up to `MAX_REWRITES` = 4 questions (rule
+     positions, no correct answer that gives itself away by length, code present) and its soft problems, which only
+     cost a rewrite: a question that asks what is wrong against its kind, and (except code questions) one whose
+     correct answer uses the question's words while at least two wrong answers share no word with the question or
+     the correct answer. Then, if `assessment.review.enabled`, `QuestionReviewer` makes one call (temperature 0)
+     in which the model solves all 10 blind and names unrelated options, easy-to-guess (`giveaway`) and ambiguous
+     questions. Up to `MAX_REWRITES` = 4 questions (rule
      failures first) are rewritten in one more call, with their plan entries and problems; a new version is used
      only if it passes the checks. A failed review or rewrite keeps the questions; a question that still breaks a
      rule throws `AssessmentGenerationException`. Flags and rewrites are logged at INFO.
-   - Questions are interleaved (`mixQuestions`) and options shuffled; the correct index and each option's note (the
-     mistake behind a wrong answer) are recorded server-side.
+   - Questions are interleaved (`mixQuestions`) and options shuffled; the correct index is recorded server-side.
+     The mistakes only steer the model; they are not shown.
    - Call 2 (`AssessmentSchema.coding(2)`): the 2 coding questions, with only the coding guidance of the level.
    - Each coding question is LeetCode-style: no story, a problem statement, 2-3 examples and constraints. The model
      writes `class Solution` twice (starter with a TODO, reference solution), a hidden harness (`public class Main`
@@ -110,7 +114,7 @@ cannot be reopened.
 | Create | `POST /api/assessment?level=` | Section `mc` starts at `clock.instant()`. Response includes `timing`. |
 | Advance | `POST /api/assessment/advance` `{assessmentId, section, multipleChoiceAnswers, codingAnswer}` | `section` must equal the current one (else 409). Stores that section's answers as final, records seconds used, starts the next section's clock. `coding2` cannot be advanced (409). |
 | Submit | `POST /api/assessment/submit` `{assessmentId, codingAnswer}` (the second coding answer) | Only in section `coding2` (else 409). Scores multiple choice, saves the result, removes the session entry, starts background grading. |
-| Focus | `POST /api/assessment/focus` `{assessmentId, state}` | Sent by the page each time the candidate leaves it (`left`: another tab, window or application) and comes back (`back`). The server counts leaves and measures time away; kept in its own session attribute `assessmentFocus`. Recorded only, never scored. |
+| Focus | `POST /api/assessment/focus` `{assessmentId, state}` | Sent by the page each time the candidate leaves it (`left`: another tab, window or application) and comes back (`back`). The server counts leaves and measures time away; kept in its own session attribute `assessmentFocus`. The second leave (`MAX_LEAVES`) ends the assessment: the page sends its answers to `POST /api/assessment/end`. |
 | Check in | `GET /api/assessment/timing?assessmentId=` | Every 5 minutes during a section. Returns the current `timing` and changes nothing. Keeps the session alive and corrects the countdown. 409 if the assessment is gone or replaced. |
 
 Rules, all enforced on the server in `AssessmentController`:
@@ -177,7 +181,8 @@ CSRF is disabled for `/api/**`.
 | POST | `/api/assessment?level={junior\|mid\|senior}` | Generate an assessment, start the `mc` section. 400 unknown level, 502 LLM failure. | Signed in |
 | POST | `/api/assessment/advance` | End `mc` or `coding`, start the next section. Returns `{timing, late}`. 409 on state conflicts. | Signed in |
 | GET | `/api/assessment/timing?assessmentId=` | The current section's `timing`, read-only. Called every 5 minutes during a section to keep the session alive. 409 if no such active assessment. | Signed in |
-| POST | `/api/assessment/submit` | Submit the second coding answer and finish. Returns `{resultId, correctCount, totalCount, multipleChoiceResults, timeUsed, limits, late, focusLoss, points}` (`points`: multiple-choice points and the maximums). 409 on state conflicts. | Signed in |
+| POST | `/api/assessment/submit` | Submit the second coding answer and finish. Returns `{resultId, correctCount, totalCount, multipleChoiceResults, timeUsed, limits, late, focusLoss, points, endedByLeaving}` (`points`: multiple-choice points and the maximums). 409 on state conflicts. | Signed in |
+| POST | `/api/assessment/end` | `{assessmentId, section, multipleChoiceAnswers, codingAnswer}` after the candidate left the page a second time: takes the current section's answers (counted only within `GRACE` of that leave), leaves the sections not reached unanswered, and finishes as `submit` does, with `endedByLeaving: true`. 409 before the second leave or on state conflicts; `advance` is refused after it. | Signed in |
 | POST | `/api/assessment/focus` | `{assessmentId, state: "left" | "back"}`: the candidate left the page or came back. 204; 409 if no such active assessment; 400 for an unknown state. | Signed in |
 | GET | `/api/assessment/results/{id}/evaluation` | Grading status of each coding part (`coding`: a list in question order) with its points, and `totalPoints` out of 100 once graded (`EvaluationView`). 404 if missing or not the user's. | Signed in, owner only |
 | GET | `/api/learning` | Topic overview for Learn from Mistakes. | Signed in |
@@ -434,14 +439,25 @@ the code when this document was created; where the code does not say why, this i
 - Decision: the multiple-choice questions and the coding questions are written in two calls. In the schema the model
   writes `answerFormat` and the `explanation` before the answers, and every wrong answer as `{mistake, answer}`.
   `MultipleChoiceChecks` applies rule checks, and `QuestionReviewer` lets the model solve the questions blind in a
-  separate call; up to 4 flagged questions are rewritten. Candidates see each wrong option's mistake after
-  submitting (`QuestionResult.optionNotes`); the notes are not stored.
+  separate call; up to 4 flagged questions are rewritten. (Showing each wrong option's mistake after submitting was
+  removed again on 2026-12-14 at the user's request.)
 - Reason: the user saw wrong answers unrelated to the question and questions with more than one defensible answer.
   Reasoning first and a misconception per wrong answer keep the options on topic; a fresh-context review catches
   what the writing call talked itself into. Splitting the calls gives each part the full answer budget.
 - Limits: about one more minute per assessment (`assessment.review.enabled: false` turns the review off). The
   reviewer is the same small model, so it misses some problems and flags some good questions; rewritten questions
   are not reviewed again.
+**2026-12-14: Every multiple-choice question has a kind, and few ask what is wrong.**
+- Decision: `QuestionKinds` lists the kinds of story, code and concept questions with an instruction each.
+  `QuestionPlan` gives every question of a group a different kind (at most one code question and one story ask for a
+  bug, a cause or a fix) and each story an opening that suits its kind; the plan text carries the instruction, and
+  the story schema got a `kind` field. `MultipleChoiceChecks.kindProblems` flags a question that asks what is
+  wrong although its kind does not; it is rewritten like a reviewed question but never fails the assessment.
+- Reason: two of three code kinds were bug questions, the themes are pitfalls and the stories were incidents, so
+  most questions asked "What is wrong with this code?" or for a cause.
+- Limits: the prompt is about 200 tokens longer (SENIOR about 7,700 characters), still inside the 8192 context
+  with the 6000-token answer limit.
+
 **2026-12-13: Enum check constraints are rebuilt on startup.**
 - Decision: `EnumCheckConstraints` drops and re-adds the check constraints of the enum columns
   (`answer_evaluations.type` and `status`, `assessment_results.seniority`) with the current enum values on every
@@ -450,6 +466,35 @@ the code when this document was created; where the code does not say why, this i
   `ddl-auto: update` never changes it, so the new `SECOND_CODING` value was rejected by PostgreSQL.
 - Limits: a new enum column needs an entry in `EnumCheckConstraints.COLUMNS`. A real migration tool (Flyway) would
   replace this.
+**2026-12-14: 70% direct questions, near-miss wrong answers, no "why not" notes.**
+- Decision: 3 story, 3 code and 4 concept questions (was 5/3/2), with two more concept kinds (API behaviour, core
+  fact). Wrong answers must be near misses of the same kind and subject as the correct answer (prompt example,
+  schema description); `MultipleChoiceChecks.unrelatedAnswerProblems` and the reviewer's `giveaway` flag (or two
+  unrelated options) send easy-to-guess questions to a rewrite. The "why not" notes were removed from the result
+  page and from `QuestionResult`.
+- Reason: the user wanted more direct knowledge questions, and still saw questions with one related option and
+  three off-topic ones, which anyone can answer.
+- Limits: the word-overlap check is a heuristic: it misses off-topic answers that happen to share a word with the
+  question and skips code questions; the reviewer is the same small model.
+**2026-12-14: The second leave ends the assessment.**
+- Decision: the first leave during a timed section gets a warning ("your only warning"); the second
+  (`AssessmentController.MAX_LEAVES` = 2, `MAX_LEAVES` in the page) submits at once: the page waits for its
+  focus report, then sends the current section's answers to `POST /api/assessment/end`, which grades everything
+  like `submit` (sections not reached stay unanswered). The server records the moment of the second leave
+  (`FocusLog.endedAt`), refuses `advance` afterwards and does not count answers arriving more than `GRACE` later.
+- Reason: the user asked for one warning, then an automatic finish. This replaces "recorded, not penalised" from
+  2026-12-12.
+- Limits: as before, the leaves are reported by the browser, so blocked reports are not caught, and clicking the
+  address bar or opening DevTools also counts as leaving.
+**2026-12-15: No real companies or apps in the questions.**
+- Decision: every story gets an invented company name in the plan (`RealNames.INVENTED`), the prompts forbid real
+  companies, apps and brands, and `RealNames.replace` swaps any that the model still writes (Spotify, Netflix, Uber,
+  Amazon, ...) for an invented name in every text of a multiple-choice question and in a coding question's title and
+  description. The same real name always gets the same invented name, so a story and its answers stay consistent.
+  Technologies named after a company (Amazon S3, Netflix Eureka, Google Guava, an uber-jar) are kept.
+- Reason: the user saw questions set at real companies such as Spotify. Replacing costs no extra model call, unlike
+  a rewrite.
+- Limits: only names on the list are caught; a coding question's code and examples are left as they ran.
 
 ## 12. Open structural points (for the next decisions)
 

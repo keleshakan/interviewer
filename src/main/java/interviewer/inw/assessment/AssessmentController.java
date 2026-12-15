@@ -41,6 +41,12 @@ public class AssessmentController {
      */
     static final Duration GRACE = Duration.ofSeconds(60);
 
+    /**
+     * Leaving the page this many times ends the assessment: the first leave gets a warning, the second one submits
+     * everything the candidate has answered so far (see {@link #end}).
+     */
+    static final int MAX_LEAVES = 2;
+
     private final AssessmentGenerator generator;
     private final LearningService learningService;
     private final GradingService gradingService;
@@ -100,7 +106,8 @@ public class AssessmentController {
 
     /**
      * The page reports each time the candidate leaves it (another tab, window or application) and comes back.
-     * The server counts the leaves and measures the time away with its own clock. Recorded only, never scored.
+     * The server counts the leaves and measures the time away with its own clock. The {@link #MAX_LEAVES}th leave
+     * ends the assessment: the page then sends its answers to {@link #end}.
      */
     @PostMapping("/focus")
     public ResponseEntity<?> focus(@RequestBody FocusRequest request, HttpSession session) {
@@ -138,6 +145,9 @@ public class AssessmentController {
         if (problem != null) {
             return problem;
         }
+        if (endedByLeaving(session, stored)) {
+            return conflict(ENDED_BY_LEAVING);
+        }
         Section section = Section.fromValue(request.section()).orElse(null);
         if (section != stored.section()) {
             return conflict("This section has already ended. Please continue with the "
@@ -170,11 +180,51 @@ public class AssessmentController {
             return conflict("Finish the earlier sections before submitting.");
         }
         Instant now = clock.instant();
-        boolean late = isLate(stored, now);
+        boolean late = isLate(stored, now) || isLateAfterLeaving(session, stored, now);
         String secondCodingAnswer = late ? "" : orEmpty(request.codingAnswer());
         SectionSeconds timeUsed = stored.timeUsed().withSecondCoding(secondsUsed(stored, now));
+        return ResponseEntity.ok(finish(stored, secondCodingAnswer, timeUsed, late, now, session, principal));
+    }
+
+    /**
+     * Ends the assessment after the candidate left the page for the {@link #MAX_LEAVES}th time: the answers of the
+     * current section are taken from the request, sections not reached yet stay unanswered, and everything is graded
+     * as with {@link #submit}. Answers arriving more than {@link #GRACE} after that leave are not counted.
+     */
+    @PostMapping("/end")
+    public ResponseEntity<?> end(@RequestBody AdvanceRequest request, HttpSession session, Principal principal) {
+        StoredAssessment stored = (StoredAssessment) session.getAttribute(SESSION_KEY);
+        ResponseEntity<?> problem = checkActive(stored, request.assessmentId());
+        if (problem != null) {
+            return problem;
+        }
+        if (!endedByLeaving(session, stored)) {
+            return conflict("The assessment ends early only after you leave the page " + MAX_LEAVES + " times.");
+        }
+        Instant now = clock.instant();
+        // Answers of another section (an advance the page did not see yet) are not this section's answers.
+        boolean late = isLate(stored, now) || isLateAfterLeaving(session, stored, now)
+                || Section.fromValue(request.section()).orElse(null) != stored.section();
+        int seconds = secondsUsed(stored, now);
+        StoredAssessment ended = switch (stored.section()) {
+            case MULTIPLE_CHOICE -> stored.endMultipleChoice(late ? null : request.multipleChoiceAnswers(), seconds, now)
+                    .endCoding("", 0, now);
+            case CODING -> stored.endCoding(late ? "" : request.codingAnswer(), seconds, now);
+            case SECOND_CODING -> stored;
+        };
+        String secondCodingAnswer = stored.section() == Section.SECOND_CODING && !late
+                ? orEmpty(request.codingAnswer()) : "";
+        SectionSeconds timeUsed = ended.timeUsed()
+                .withSecondCoding(stored.section() == Section.SECOND_CODING ? seconds : 0);
+        return ResponseEntity.ok(finish(ended, secondCodingAnswer, timeUsed, late, now, session, principal));
+    }
+
+    /** Grades the multiple-choice answers, saves the result, starts grading the code and clears the session. */
+    private SubmissionResult finish(StoredAssessment stored, String secondCodingAnswer, SectionSeconds timeUsed,
+                                    boolean late, Instant now, HttpSession session, Principal principal) {
         FocusLog log = focusLog(session, stored.id());
         FocusLoss focusLoss = log == null ? FocusLoss.NONE : log.result(now);
+        boolean endedByLeaving = log != null && log.endedAt() != null;
         GeneratedAssessment assessment = stored.assessment();
 
         List<GeneratedAssessment.MultipleChoiceQuestion> questions = assessment.multipleChoiceQuestions();
@@ -188,8 +238,7 @@ public class AssessmentController {
             if (isCorrect) {
                 correct++;
             }
-            results.add(new QuestionResult(answer, q.correctOptionIndex(), isCorrect, q.explanation(),
-                    q.optionNotes()));
+            results.add(new QuestionResult(answer, q.correctOptionIndex(), isCorrect, q.explanation()));
             graded.add(new GradedQuestion(q, answer, isCorrect));
         }
 
@@ -200,8 +249,8 @@ public class AssessmentController {
         session.removeAttribute(FOCUS_KEY);
         // Runs after the result is committed; the page polls GET /api/assessment/results/{id}/evaluation.
         gradingService.gradeInBackground(resultId, assessment);
-        return ResponseEntity.ok(new SubmissionResult(resultId, correct, questions.size(), results, timeUsed,
-                stored.limits(), late, focusLoss, PointsView.of(correct, questions.size())));
+        return new SubmissionResult(resultId, correct, questions.size(), results, timeUsed, stored.limits(), late,
+                focusLoss, PointsView.of(correct, questions.size()), endedByLeaving);
     }
 
     @ExceptionHandler(LlmException.class)
@@ -220,6 +269,20 @@ public class AssessmentController {
                     + "or in another tab). Please start a new assessment.");
         }
         return null;
+    }
+
+    private static final String ENDED_BY_LEAVING = "The assessment ended because you left the page a second time.";
+
+    /** The candidate has left the page {@link #MAX_LEAVES} times, which ends the assessment. */
+    private static boolean endedByLeaving(HttpSession session, StoredAssessment stored) {
+        FocusLog log = focusLog(session, stored.id());
+        return log != null && log.endedAt() != null;
+    }
+
+    /** Answers arriving this long after the leave that ended the assessment are not counted. */
+    private static boolean isLateAfterLeaving(HttpSession session, StoredAssessment stored, Instant now) {
+        FocusLog log = focusLog(session, stored.id());
+        return log != null && log.endedAt() != null && now.isAfter(log.endedAt().plus(GRACE));
     }
 
     /** The focus log of the assessment {@code assessmentId}, or null if there is none yet. */
@@ -300,22 +363,30 @@ public class AssessmentController {
      * When the candidate left the assessment page.
      *
      * @param awaySince when the current absence started; null while the candidate is on the page
+     * @param endedAt   when the candidate left for the {@link #MAX_LEAVES}th time, which ended the assessment; null
+     *                  before that
      */
-    record FocusLog(String assessmentId, int timesLeft, int secondsAway, Instant awaySince) implements Serializable {
+    record FocusLog(String assessmentId, int timesLeft, int secondsAway, Instant awaySince, Instant endedAt)
+            implements Serializable {
 
         static FocusLog start(String assessmentId) {
-            return new FocusLog(assessmentId, 0, 0, null);
+            return new FocusLog(assessmentId, 0, 0, null, null);
         }
 
         /** The page lost the focus. A repeated report while already away counts once. */
         FocusLog left(Instant now) {
-            return awaySince != null ? this : new FocusLog(assessmentId, timesLeft + 1, secondsAway, now);
+            if (awaySince != null) {
+                return this;
+            }
+            int times = timesLeft + 1;
+            return new FocusLog(assessmentId, times, secondsAway, now,
+                    endedAt == null && times >= MAX_LEAVES ? now : endedAt);
         }
 
         /** The candidate is back. Without an open absence there is nothing to add. */
         FocusLog back(Instant now) {
             return awaySince == null ? this
-                    : new FocusLog(assessmentId, timesLeft, secondsAway + secondsSince(now), null);
+                    : new FocusLog(assessmentId, timesLeft, secondsAway + secondsSince(now), null, endedAt);
         }
 
         /** The totals; an absence still open at submitting counts until {@code now}. */
@@ -345,7 +416,7 @@ public class AssessmentController {
     /**
      * @param section               the section being ended: "mc" or "coding" (the first coding question)
      * @param multipleChoiceAnswers for "mc": one option index per question, null if unanswered
-     * @param codingAnswer          for "coding": the code
+     * @param codingAnswer          for "coding" (and for "coding2" when ending early, see {@code end}): the code
      */
     public record AdvanceRequest(String assessmentId, String section, List<Integer> multipleChoiceAnswers,
                                  String codingAnswer) {
@@ -363,9 +434,7 @@ public class AssessmentController {
     public record FocusRequest(String assessmentId, String state) {
     }
 
-    /** @param optionNotes the mistake behind each wrong option, in option order; null for the correct one */
-    public record QuestionResult(Integer yourAnswer, int correctOptionIndex, boolean correct, String explanation,
-                                 List<String> optionNotes) {
+    public record QuestionResult(Integer yourAnswer, int correctOptionIndex, boolean correct, String explanation) {
     }
 
     /**
@@ -373,9 +442,11 @@ public class AssessmentController {
      * @param focusLoss how often and how long the candidate left the page
      * @param points    the multiple-choice points; the coding points and the total follow from the evaluation
      */
+    /** @param endedByLeaving the assessment ended because the candidate left the page {@link #MAX_LEAVES} times */
     public record SubmissionResult(Long resultId, int correctCount, int totalCount,
                                    List<QuestionResult> multipleChoiceResults, SectionSeconds timeUsed,
-                                   SectionSeconds limits, boolean late, FocusLoss focusLoss, PointsView points) {
+                                   SectionSeconds limits, boolean late, FocusLoss focusLoss, PointsView points,
+                                   boolean endedByLeaving) {
     }
 
     /**

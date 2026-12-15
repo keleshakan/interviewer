@@ -21,12 +21,12 @@ class QuestionReviewerTest {
 
     @Test
     void agreeingWithTheIntendedAnswerFlagsNothing() {
-        assertThat(QuestionReviewer.flags(new LlmReview("x is 10", "B", List.of(), false), OPTIONS, "10")).isEmpty();
+        assertThat(QuestionReviewer.flags(new LlmReview("x is 10", "B", List.of(), false, false), OPTIONS, "10")).isEmpty();
     }
 
     @Test
     void aDifferentBlindAnswerIsFlaggedWithTheChosenText() {
-        assertThat(QuestionReviewer.flags(new LlmReview("x is 8", "C", List.of(), false), OPTIONS, "10"))
+        assertThat(QuestionReviewer.flags(new LlmReview("x is 8", "C", List.of(), false, false), OPTIONS, "10"))
                 .containsExactly("a reviewer who solved it chose \"8\" instead of the intended answer, so the "
                         + "intended answer may be wrong or the question unclear");
     }
@@ -34,10 +34,20 @@ class QuestionReviewerTest {
     @Test
     void unrelatedOptionsAndAmbiguityAreFlagged() {
         List<String> flags = QuestionReviewer.flags(
-                new LlmReview("x is 10", "B", List.of("D", "A", "D", "Z"), true), OPTIONS, "10");
+                new LlmReview("x is 10", "B", List.of("D", "A", "D", "Z"), false, true), OPTIONS, "10");
 
         assertThat(flags).containsExactly("these answers do not answer the question: \"9\", \"7\"",
+                "the right answer is easy to guess, because it is the only one that fits the question; every wrong "
+                        + "answer must be a plausible answer to this same question, about the same subject",
                 "more than one answer can be defended as correct");
+    }
+
+    @Test
+    void aGiveawayIsFlaggedButOneUnrelatedOptionAloneIsNot() {
+        assertThat(QuestionReviewer.flags(new LlmReview("x is 10", "B", List.of(), true, false), OPTIONS, "10"))
+                .singleElement().asString().startsWith("the right answer is easy to guess");
+        assertThat(QuestionReviewer.flags(new LlmReview("x is 10", "B", List.of("A"), null, null), OPTIONS, "10"))
+                .containsExactly("these answers do not answer the question: \"7\"");
     }
 
     @Test
@@ -46,7 +56,7 @@ class QuestionReviewerTest {
         FakeLlm llm = new FakeLlm(prompt -> {
             List<LlmReview> reviews = new ArrayList<>();
             for (int i = 1; i <= 3; i++) {
-                reviews.add(new LlmReview("r", letterOf(prompt.user(), i, "correct-" + i), List.of(), i == 2));
+                reviews.add(new LlmReview("r", letterOf(prompt.user(), i, "correct-" + i), List.of(), false, i == 2));
             }
             return new LlmReviews(reviews);
         });
@@ -72,7 +82,7 @@ class QuestionReviewerTest {
             throw new LlmException("down");
         })).review(Seniority.MID, questions, new Random(1))).containsExactly(List.of(), List.of());
         assertThat(new QuestionReviewer(new FakeLlm(prompt -> new LlmReviews(
-                List.of(new LlmReview("r", "A", List.of(), true))))).review(Seniority.MID, questions, new Random(1)))
+                List.of(new LlmReview("r", "A", List.of(), false, true))))).review(Seniority.MID, questions, new Random(1)))
                 .containsExactly(List.of(), List.of());
     }
 
@@ -88,7 +98,7 @@ class QuestionReviewerTest {
     }
 
     private static LlmMultipleChoice question(int number) {
-        return new LlmMultipleChoice("Topic", null, null, "Q" + number + "?", "correct-" + number, List.of(
+        return new LlmMultipleChoice("Topic", "concept check", null, null, "Q" + number + "?", "correct-" + number, List.of(
                 new LlmWrongAnswer("thinks a", "wrong-a-" + number),
                 new LlmWrongAnswer("thinks b", "wrong-b-" + number),
                 new LlmWrongAnswer("thinks c", "wrong-c-" + number)), "Because.");

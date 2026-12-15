@@ -66,8 +66,9 @@ const SeniorityComponent = {
                         <h3>Before you start</h3>
                         <ul class="rules-list">
                             <li><strong>Stay on this tab.</strong> While a part is running, the app detects when you
-                                switch to another tab, window or application. You'll see a warning when you come back,
-                                and every time you leave is counted.</li>
+                                switch to another tab, window or application. The first time, you'll see a warning when
+                                you come back. <strong>The second time, the assessment is submitted and finished at
+                                once</strong> with the answers you have given so far.</li>
                             <li><strong>The clock keeps running</strong> while you are away. Time spent elsewhere is not
                                 given back.</li>
                             <li><strong>Work on your own.</strong> Don't use other websites, AI assistants or an IDE

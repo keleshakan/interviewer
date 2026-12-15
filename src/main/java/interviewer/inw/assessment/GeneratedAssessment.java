@@ -14,9 +14,6 @@ public record GeneratedAssessment(
 
     /**
      * {@code scenario} (the story) and {@code code} (a code snippet) are null when the question has none.
-     * {@code optionNotes} is parallel to {@code options}: the mistake behind each wrong answer, null for the correct
-     * one (and for a wrong one without a note). Like the correct index and the explanation, it is only sent to the
-     * browser after submitting.
      */
     public record MultipleChoiceQuestion(
             String topic,
@@ -25,8 +22,7 @@ public record GeneratedAssessment(
             String question,
             List<String> options,
             int correctOptionIndex,
-            String explanation,
-            List<String> optionNotes
+            String explanation
     ) implements Serializable {
     }
 

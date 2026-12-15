@@ -14,7 +14,9 @@ import interviewer.inw.grading.CodeRunner;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -155,7 +157,7 @@ class AssessmentGeneratorTest {
         // "required" lists the properties in order, and property order is generation order.
         assertThat(schema)
                 .contains("\"required\":[\"storyQuestions\",\"codeQuestions\",\"conceptQuestions\"]")
-                .contains("\"required\":[\"topic\",\"scenario\",\"code\",\"question\",\"answerFormat\","
+                .contains("\"required\":[\"topic\",\"kind\",\"scenario\",\"code\",\"question\",\"answerFormat\","
                         + "\"explanation\",\"correctAnswer\",\"wrongAnswers\"]")
                 .contains("\"required\":[\"topic\",\"kind\",\"code\",\"question\",\"answerFormat\","
                         + "\"explanation\",\"correctAnswer\",\"wrongAnswers\"]")
@@ -189,30 +191,28 @@ class AssessmentGeneratorTest {
     }
 
     @Test
-    void eachOptionKeepsTheNoteOfItsMistakeAndTheCorrectOneHasNone() {
-        for (int run = 0; run < 20; run++) {
+    void theCorrectIndexAlwaysPointsAtTheCorrectAnswerAfterShuffling() {
+        Set<Integer> positions = new HashSet<>();
+        for (int run = 0; run < 40; run++) {
             GeneratedAssessment.MultipleChoiceQuestion q = AssessmentGenerator.shuffleOptions(
                     List.of(story("Q").toMultipleChoice())).getFirst();
 
             assertThat(q.options()).containsExactlyInAnyOrder("A", "B", "C", "D");
             assertThat(q.options().get(q.correctOptionIndex())).isEqualTo("A");
-            assertThat(q.optionNotes()).hasSize(4);
-            for (int i = 0; i < 4; i++) {
-                String option = q.options().get(i);
-                assertThat(q.optionNotes().get(i)).isEqualTo(option.equals("A") ? null : "thinks " + option);
-            }
+            positions.add(q.correctOptionIndex());
         }
+        assertThat(positions).hasSizeGreaterThan(1);
     }
 
     @Test
     void questionKindsAlternateStartingWithAShortOne() {
         List<AssessmentGenerator.LlmMultipleChoice> mixed = AssessmentGenerator.mixQuestions(
-                List.of(story("S1"), story("S2"), story("S3"), story("S4"), story("S5")),
+                List.of(story("S1"), story("S2"), story("S3")),
                 List.of(code("C1"), code("C2"), code("C3")),
-                List.of(concept("K1"), concept("K2")));
+                List.of(concept("K1"), concept("K2"), concept("K3"), concept("K4")));
 
         assertThat(mixed).extracting(AssessmentGenerator.LlmMultipleChoice::question)
-                .containsExactly("C1", "S1", "K1", "S2", "C2", "S3", "K2", "S4", "C3", "S5");
+                .containsExactly("C1", "S1", "K1", "S2", "C2", "S3", "K2", "C3", "K3", "K4");
         assertThat(mixed.get(0).code()).isEqualTo("int x = 1;\nSystem.out.println(x);");
         assertThat(mixed.get(1).scenario()).isEqualTo("Setting.\n\nSituation.\n\nDetails.");
         // An empty code field means the story has no code.
@@ -243,7 +243,7 @@ class AssessmentGeneratorTest {
     }
 
     private static LlmStoryQuestion story(String question) {
-        return new LlmStoryQuestion("Concurrency", new LlmStory("Setting.", "Situation.", "Details."), "", question,
+        return new LlmStoryQuestion("Concurrency", "next step", new LlmStory("Setting.", "Situation.", "Details."), "", question,
                 "a cause", "E", "A", WRONG);
     }
 

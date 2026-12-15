@@ -1,5 +1,7 @@
 package interviewer.inw.assessment;
 
+import interviewer.inw.assessment.QuestionKinds.Kind;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -7,12 +9,13 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Decides what each question is about before the model writes it: a different topic for every multiple-choice
- * question, a different kind for every code and concept question, a level-appropriate theme for every code snippet,
- * a different setting, role and opening line for every story, and a different algorithm pattern for each
- * LeetCode-style coding question.
+ * question, a different kind for every story, code and concept question (see {@link QuestionKinds}; at most one code
+ * question asks what is wrong), a level-appropriate theme for every code snippet, a different setting, role and
+ * opening line for every story, and a different algorithm pattern for each LeetCode-style coding question.
  * Chosen here at random, because a small model left to itself writes near-identical questions
  * ("You are a backend developer at ...").
  */
@@ -39,36 +42,25 @@ record QuestionPlan(
             "a developer on the platform team", "a full-stack developer", "the developer who owns the service",
             "a developer mentoring a junior colleague");
 
-    private static final List<String> OPENINGS = List.of(
-            "Begin with the alert that went off, including the time.",
-            "Begin with a quoted chat message from a named colleague.",
-            "Begin with a customer's complaint, quoted.",
-            "Begin with a review comment on a pull request, quoted.",
-            "Begin in the middle of a planning meeting.",
-            "Begin with a number on a monitoring dashboard.",
-            "Begin with a line from a log file.",
-            "Begin with the deadline the team is facing.",
-            "Begin with the title of a bug report, quoted.",
-            "Begin with what your manager asked you that morning.");
-
     /** One story per story question. */
     static final int STORIES = AssessmentSchema.STORY_QUESTIONS;
 
-    record Story(String setting, String role, String opening) {
+    /** {@code company} is an invented name (see {@link RealNames}), so the model does not reach for a real one. */
+    record Story(String setting, String company, String role, String opening) {
 
         String describe() {
-            return "Setting: " + setting + ". Your role: " + role + ". " + opening;
+            return "Setting: " + setting + " called " + company + ". Your role: " + role + ". " + opening;
         }
     }
 
-    record StoryQuestion(String topic, Story story) {
+    record StoryQuestion(String topic, Kind kind, Story story) {
     }
 
     /** {@code theme} is the level-appropriate pitfall the snippet is built around (see {@link CodeThemes}). */
-    record CodeQuestion(String topic, String kind, String theme) {
+    record CodeQuestion(String topic, Kind kind, String theme) {
     }
 
-    record ConceptQuestion(String topic, String kind) {
+    record ConceptQuestion(String topic, Kind kind) {
     }
 
     /** A coding question: a LeetCode-style problem of {@code difficulty} built on {@code pattern}. */
@@ -78,19 +70,36 @@ record QuestionPlan(
     static QuestionPlan random(Seniority seniority, Random random) {
         List<String> settings = shuffled(SETTINGS, random);
         List<String> roles = shuffled(ROLES, random);
-        List<String> openings = shuffled(OPENINGS, random);
+        List<String> companies = shuffled(RealNames.INVENTED, random);
+        // Every story gets a different kind, and an opening that suits its kind and no other story has.
+        List<Kind> storyKinds = shuffled(QuestionKinds.STORY, random).subList(0, STORIES);
+        List<String> openings = new ArrayList<>();
+        for (Kind kind : storyKinds) {
+            openings.add(Stream.concat(shuffled(kind.openings(), random).stream(),
+                            shuffled(QuestionKinds.OPENINGS, random).stream())
+                    .filter(opening -> !openings.contains(opening))
+                    .findFirst()
+                    .orElseThrow());
+        }
         List<Story> stories = IntStream.range(0, STORIES)
-                .mapToObj(i -> new Story(settings.get(i), roles.get(i), openings.get(i)))
+                .mapToObj(i -> new Story(settings.get(i), companies.get(i), roles.get(i), openings.get(i)))
                 .toList();
 
-        // Code questions go first: each takes a theme for this level with a topic no other code question has.
-        List<String> codeKinds = shuffled(AssessmentSchema.CODE_KINDS, random);
+        // Code questions go first: each takes a theme for this level with a topic no other code question has, and a
+        // different kind; at most one of them asks what is wrong (a bug or a fix).
+        List<Kind> codeKinds = new ArrayList<>();
+        for (Kind kind : shuffled(QuestionKinds.CODE, random)) {
+            boolean secondWhatIsWrong = kind.asksWhatIsWrong() && codeKinds.stream().anyMatch(Kind::asksWhatIsWrong);
+            if (codeKinds.size() < AssessmentSchema.CODE_QUESTIONS && !secondWhatIsWrong) {
+                codeKinds.add(kind);
+            }
+        }
         List<CodeQuestion> codeQuestions = new ArrayList<>();
         Set<String> usedTopics = new HashSet<>();
         for (CodeThemes.CodeTheme theme : shuffled(CodeThemes.forLevel(seniority), random)) {
             if (codeQuestions.size() < AssessmentSchema.CODE_QUESTIONS && usedTopics.add(theme.topic())) {
-                codeQuestions.add(new CodeQuestion(theme.topic(),
-                        codeKinds.get(codeQuestions.size() % codeKinds.size()), theme.description()));
+                codeQuestions.add(new CodeQuestion(theme.topic(), codeKinds.get(codeQuestions.size()),
+                        theme.description()));
             }
         }
 
@@ -99,9 +108,9 @@ record QuestionPlan(
         topics.removeAll(usedTopics);
         int storyCount = AssessmentSchema.STORY_QUESTIONS;
         List<StoryQuestion> storyQuestions = IntStream.range(0, storyCount)
-                .mapToObj(i -> new StoryQuestion(topics.get(i), stories.get(i)))
+                .mapToObj(i -> new StoryQuestion(topics.get(i), storyKinds.get(i), stories.get(i)))
                 .toList();
-        List<String> conceptKinds = shuffled(AssessmentSchema.CONCEPT_KINDS, random);
+        List<Kind> conceptKinds = shuffled(QuestionKinds.CONCEPT, random);
         List<ConceptQuestion> conceptQuestions = IntStream.range(0, AssessmentSchema.CONCEPT_QUESTIONS)
                 .mapToObj(i -> new ConceptQuestion(topics.get(storyCount + i), conceptKinds.get(i % conceptKinds.size())))
                 .toList();
@@ -134,24 +143,24 @@ record QuestionPlan(
             text.append("storyQuestions, in this order:\n");
             for (int n = 0; n < stories.size(); n++) {
                 StoryQuestion q = storyQuestions.get(stories.get(n));
-                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". ").append(q.story().describe())
-                        .append('\n');
+                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". ").append(describe(q.kind()))
+                        .append(' ').append(q.story().describe()).append('\n');
             }
         }
         if (!code.isEmpty()) {
             text.append("codeQuestions, in this order:\n");
             for (int n = 0; n < code.size(); n++) {
                 CodeQuestion q = codeQuestions.get(code.get(n));
-                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". Kind: ").append(q.kind())
-                        .append(". The snippet is built around: ").append(q.theme()).append(".\n");
+                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". ").append(describe(q.kind()))
+                        .append(" The snippet is built around: ").append(q.theme()).append(".\n");
             }
         }
         if (!concepts.isEmpty()) {
             text.append("conceptQuestions, in this order:\n");
             for (int n = 0; n < concepts.size(); n++) {
                 ConceptQuestion q = conceptQuestions.get(concepts.get(n));
-                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". Kind: ").append(q.kind())
-                        .append(".\n");
+                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". ").append(describe(q.kind()))
+                        .append('\n');
             }
         }
         return text.toString();
@@ -166,6 +175,11 @@ record QuestionPlan(
                     .append(" LeetCode-style problem whose solution uses ").append(q.pattern()).append(".\n");
         }
         return text.toString();
+    }
+
+    /** "Kind: name: instruction." */
+    static String describe(Kind kind) {
+        return "Kind: " + kind.name() + ": " + kind.instruction() + ".";
     }
 
     private static List<Integer> indexes(List<?> list) {

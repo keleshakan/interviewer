@@ -25,7 +25,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -201,9 +200,6 @@ class AssessmentControllerTest {
 
         // Question i has correct option i: answers 0, 0, 2 get questions 1 and 3 right.
         assertThat(result.correctCount()).isEqualTo(2);
-        // The notes on the wrong options are sent only now, with the correct answers.
-        assertThat(result.multipleChoiceResults().get(1).optionNotes())
-                .containsExactly("thinks A", null, "thinks C", "thinks D");
         assertThat(result.late()).isFalse();
         SectionSeconds expected = new SectionSeconds(8 * 60, 15 * 60, 4 * 60);
         assertThat(result.timeUsed()).isEqualTo(expected);
@@ -344,6 +340,89 @@ class AssessmentControllerTest {
         assertThat(session.getAttribute("assessmentFocus")).isNull();
     }
 
+    @Test
+    void oneLeaveOnlyWarnsAndTheAssessmentGoesOn() {
+        focus("left");
+        focus("back");
+
+        assertThat(controller.end(mc(List.of(0, 1, 2)), session, USER).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        SubmissionResult result = finish();
+        assertThat(result.endedByLeaving()).isFalse();
+        assertThat(result.correctCount()).isEqualTo(3);
+    }
+
+    @Test
+    void theSecondLeaveEndsTheAssessmentWithTheAnswersGivenSoFar() {
+        clock.advance(Duration.ofMinutes(2));
+        focus("left");
+        focus("back");
+        clock.advance(Duration.ofMinutes(3));
+        focus("left");
+
+        // The assessment is over: no next section.
+        assertThat(controller.advance(mc(List.of(0, 1, 2)), session).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        SubmissionResult result = body(controller.end(mc(Arrays.asList(0, null, 1)), session, USER));
+
+        assertThat(result.endedByLeaving()).isTrue();
+        assertThat(result.late()).isFalse();
+        assertThat(result.correctCount()).isEqualTo(1);
+        SectionSeconds expected = new SectionSeconds(5 * 60, 0, 0);
+        assertThat(result.timeUsed()).isEqualTo(expected);
+        assertThat(result.focusLoss().timesLeft()).isEqualTo(2);
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("", "")),
+                eq(expected), any());
+        verify(gradingService).gradeInBackground(42L, ASSESSMENT);
+        assertThat(session.getAttribute("currentAssessment")).isNull();
+        assertThat(session.getAttribute("assessmentFocus")).isNull();
+    }
+
+    @Test
+    void endingInACodingSectionKeepsTheEarlierAnswersAndTakesTheCurrentCode() {
+        body(controller.advance(mc(List.of(0, 1, 2)), session));
+        focus("left");
+        focus("back");
+        clock.advance(Duration.ofMinutes(6));
+        focus("left");
+
+        SubmissionResult result = body(controller.end(coding("half done"), session, USER));
+
+        assertThat(result.endedByLeaving()).isTrue();
+        assertThat(result.correctCount()).isEqualTo(3);
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("half done", "")),
+                eq(new SectionSeconds(0, 6 * 60, 0)), any());
+    }
+
+    @Test
+    void endingInTheLastSectionTakesTheSecondCodingAnswer() {
+        body(controller.advance(mc(List.of(0, 1, 2)), session));
+        body(controller.advance(coding("first"), session));
+        focus("left");
+        focus("back");
+        focus("left");
+
+        SubmissionResult result = body(controller.end(
+                new AdvanceRequest(assessmentId, "coding2", null, "second"), session, USER));
+
+        assertThat(result.endedByLeaving()).isTrue();
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("first", "second")),
+                any(), any());
+    }
+
+    @Test
+    void answersSentLongAfterTheSecondLeaveAreNotCounted() {
+        focus("left");
+        focus("back");
+        focus("left");
+        clock.advance(AssessmentController.GRACE.plusSeconds(1));
+
+        SubmissionResult result = body(controller.end(mc(List.of(0, 1, 2)), session, USER));
+
+        assertThat(result.late()).isTrue();
+        assertThat(result.correctCount()).isZero();
+        assertThat(result.endedByLeaving()).isTrue();
+    }
+
     private void focus(String state) {
         assertThat(controller.focus(new FocusRequest(assessmentId, state), session).getStatusCode())
                 .isEqualTo(HttpStatus.NO_CONTENT);
@@ -376,10 +455,8 @@ class AssessmentControllerTest {
 
     /** Question i has option i as its correct answer. */
     private static MultipleChoiceQuestion question(int correct) {
-        List<String> notes = new ArrayList<>(List.of("thinks A", "thinks B", "thinks C", "thinks D"));
-        notes.set(correct, null);
         return new MultipleChoiceQuestion("Topic " + correct, null, null, "Question " + correct,
-                List.of("A", "B", "C", "D"), correct, "Because.", notes);
+                List.of("A", "B", "C", "D"), correct, "Because.");
     }
 
     /** A clock the test moves forward by hand. */

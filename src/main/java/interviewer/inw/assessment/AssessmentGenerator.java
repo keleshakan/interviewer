@@ -92,12 +92,38 @@ public class AssessmentGenerator {
         MultipleChoiceSet questions = MultipleChoiceSet.of(output);
         improve(seniority, plan, questions);
 
-        return new GeneratedAssessment(shuffleOptions(questions.mixed()), writeCoding(seniority, plan));
+        return new GeneratedAssessment(shuffleOptions(withoutRealNames(questions.mixed())),
+                writeCoding(seniority, plan));
+    }
+
+    /** The questions with every real company, app or brand the model still wrote replaced (see {@link RealNames}). */
+    static List<LlmMultipleChoice> withoutRealNames(List<LlmMultipleChoice> questions) {
+        return questions.stream().map(q -> {
+            List<String> texts = new ArrayList<>(List.of(orEmptyText(q.scenario()), orEmptyText(q.code()),
+                    orEmptyText(q.question()), orEmptyText(q.correctAnswer()), orEmptyText(q.explanation())));
+            q.wrongAnswers().forEach(w -> texts.add(orEmptyText(w.answer())));
+            if (texts.stream().noneMatch(RealNames::contains)) {
+                return q;
+            }
+            log.info("Replacing a real company or product name in \"{}\"", shorten(q.question()));
+            return new LlmMultipleChoice(q.topic(), q.kind(), RealNames.replace(q.scenario()),
+                    RealNames.replace(q.code()), RealNames.replace(q.question()), RealNames.replace(q.correctAnswer()),
+                    q.wrongAnswers().stream()
+                            .map(w -> new LlmWrongAnswer(w.mistake(), RealNames.replace(w.answer())))
+                            .toList(),
+                    RealNames.replace(q.explanation()));
+        }).toList();
+    }
+
+    private static String orEmptyText(String text) {
+        return text == null ? "" : text;
     }
 
     /**
-     * Checks every question and rewrites the ones that fail: first those that break a rule, then those the review
-     * flags, at most {@link #MAX_REWRITES}. A question that still breaks a rule afterwards fails the assessment.
+     * Checks every question and rewrites the ones that fail: first those that break a rule, then those with a soft
+     * problem (asking what is wrong against their kind, or wrong answers unrelated to the question), then those the
+     * review flags, at most {@link #MAX_REWRITES}. A question
+     * that still breaks a rule afterwards fails the assessment; the other problems only cost a rewrite.
      */
     void improve(Seniority seniority, QuestionPlan plan, MultipleChoiceSet questions) {
         List<Slot> slots = questions.slots();
@@ -109,6 +135,12 @@ public class AssessmentGenerator {
             }
         }
         Set<Slot> broken = Set.copyOf(toRewrite.keySet());
+        for (Slot slot : slots) {
+            List<String> problems = MultipleChoiceChecks.softProblems(questions.get(slot));
+            if (!problems.isEmpty() && !toRewrite.containsKey(slot)) {
+                toRewrite.put(slot, problems);
+            }
+        }
         if (reviewEnabled) {
             List<List<String>> reviews = reviewer.review(seniority,
                     slots.stream().map(questions::get).toList(), ThreadLocalRandom.current());
@@ -140,7 +172,10 @@ public class AssessmentGenerator {
         }
     }
 
-    /** Asks for new versions of the given questions in one call; a new version is used only if it passes the rules. */
+    /**
+     * Asks for new versions of the given questions in one call; a new version is used only if it passes the rules
+     * and asks what its kind asks.
+     */
     private void rewrite(Seniority seniority, QuestionPlan plan, MultipleChoiceSet questions,
                          Map<Slot, List<String>> toRewrite) {
         List<Slot> slots = toRewrite.keySet().stream().sorted().toList();
@@ -183,8 +218,11 @@ public class AssessmentGenerator {
             for (int n = 0; n < groupSlots.size(); n++) {
                 Slot slot = groupSlots.get(n);
                 LlmMultipleChoice candidate = n < candidates.size() ? candidates.get(n) : null;
-                List<String> remaining = candidate == null ? List.of("it is missing")
-                        : MultipleChoiceChecks.problems(candidate, group == Group.CODE);
+                List<String> remaining = new ArrayList<>(candidate == null ? List.of("it is missing")
+                        : MultipleChoiceChecks.problems(candidate, group == Group.CODE));
+                if (candidate != null) {
+                    remaining.addAll(MultipleChoiceChecks.softProblems(candidate));
+                }
                 if (remaining.isEmpty()) {
                     questions.set(slot, candidate);
                     log.info("Rewrote {}", slot);
@@ -234,13 +272,8 @@ public class AssessmentGenerator {
         }
         if (code > 0) {
             text.append("""
-                    codeQuestions: exactly %d questions about a code snippet built around its planned theme, each of
-                       its planned kind:
-                       predict the output: "What does this code print?" Trace the code step by step and double-check
-                       the printed result. If the result is not guaranteed (for example with threads), the correct
-                       answer says so and why.
-                       find the bug: the snippet has exactly one bug; "What is wrong with this code?"
-                       choose the fix: the snippet does not work as intended; "Which change makes it work correctly?"
+                    codeQuestions: exactly %d questions about a code snippet built around its planned theme. The
+                       theme is what the snippet demonstrates, not necessarily a bug.
                        The code field always holds the complete snippet, as long and as difficult as the guidance for
                        this level says: real Java (or SQL for a database theme) with real line breaks, never a
                        description of code and never only a method name. The question refers to "this code" and does
@@ -249,33 +282,33 @@ public class AssessmentGenerator {
         }
         if (concepts > 0) {
             text.append("""
-                    conceptQuestions: exactly %d short, direct questions without a story or code, each of its planned
-                       kind:
-                       concept check: "Which statement about ... is true?"
-                       best practice: the correct way to do a common task in a stated situation
-                       compare options: which of two APIs or approaches fits a stated requirement, and why
+                    conceptQuestions: exactly %d short, direct questions without a story or code.
                     """.formatted(concepts));
         }
         text.append("""
+                Every question is of the kind the plan gives it: ask exactly the question that kind describes. Only a
+                question of kind find the bug, choose the fix or find the cause may ask what is wrong, what the bug or
+                problem is, or how to fix it.
                 Answers, in every question (fill in the fields in this order):
-                - answerFormat says what all four answers are, such as "the printed output", "the line with the
-                  bug", "an HTTP status code" or "a statement about HashMap iteration order".
-                - explanation works out the correct answer step by step (trace the code when there is code) before
-                  you write it. It must not mention letters or positions: the answers are shuffled before they are
-                  shown.
-                - correctAnswer is the single correct answer.
-                - Each of the 3 wrongAnswers starts from its mistake: a specific, common misconception about this
-                  exact question. Its answer is what a candidate with that misconception would choose. A wrong answer
-                  about another subject, or one nobody would choose, is not allowed.
-                - All four answers answer this same question in the answerFormat and are about equally long and
-                  detailed, so the correct one does not stand out.
-                - Exactly one answer is correct beyond reasonable doubt; an expert must not be able to defend a wrong
-                  answer. The question states every fact needed to answer it, such as the input data, the table
-                  contents or the Java version. A best practice or compare options question states the concrete
-                  situation and constraint that make only one answer right; never ask which option is "best", "most
-                  appropriate" or "preferred" without them. Prefer questions about concrete behaviour (what happens,
-                  what is printed, which status code is returned) over matters of taste.
+                - answerFormat says what all four answers are, such as "the printed output", "a Map
+                  implementation" or "a statement about HashMap iteration order".
+                - explanation works out the correct answer step by step (trace the code when there is code), without
+                  letters or positions: the answers are shuffled.
+                - Each of the 3 wrongAnswers starts from its mistake, a common misconception about this exact
+                  question, and is what a candidate with that misconception would choose: a near miss of the same
+                  kind and subject as the correct answer, never something a candidate could rule out just because it
+                  is about something else. Example: for "Which Map keeps its keys in insertion order?",
+                  LinkedHashMap, HashMap, TreeMap and Hashtable are good answers; "Add a database index" is not.
+                - All four answers are in the answerFormat and about equally long, so the correct one does not stand
+                  out.
+                - Exactly one answer is correct beyond reasonable doubt. The question states every fact needed, such
+                  as the input data or the Java version; a best practice or compare options question states the
+                  situation and constraint that make only one answer right, never just "which is best". Prefer
+                  concrete behaviour (what happens, what is printed) over matters of taste.
                 - Never write "all of the above", "none of the above" or "both" answers.
+                - Never name a real company, app or brand (such as Spotify, Netflix, Uber or Amazon) in a story,
+                  question, answer or code; invent a name instead. Real technologies (Java, Spring, PostgreSQL,
+                  Kafka, Amazon S3) are fine.
                 """);
         if (stories > 0) {
             text.append("""
@@ -283,7 +316,8 @@ public class AssessmentGenerator {
                     "you", in three paragraphs: the setting, what happened, and the details to work with. Use the
                     setting, role and opening the plan gives each story, and never begin a story with "You are". Make
                     it vivid and concrete: named colleagues, service names, real numbers, times and error messages.
-                    Never reuse a company name, a colleague's name or a sentence in another story. The story holds
+                    Call the company by the invented name the plan gives it. Never reuse a company name, a
+                    colleague's name or a sentence in another story. The story holds
                     everything needed to answer but never gives the answer away. The question comes after the story
                     and is short.
                     """);
@@ -304,7 +338,8 @@ public class AssessmentGenerator {
                 %s
                 codingQuestions: exactly %d original LeetCode-style problems, each of the difficulty and pattern the
                 plan gives it, so the problems need different techniques. Do not reuse a well-known problem (such as
-                Two Sum or Valid Parentheses) and do not tell a story: state the task directly, as LeetCode does. The
+                Two Sum or Valid Parentheses), never name a real company or app (such as Spotify or Uber), and do not
+                tell a story: state the task directly, as LeetCode does. The
                 candidate implements one public method of class Solution that takes the parameters and returns the
                 answer; the problem has no input reading or printing.
                 parameterNames are the method's parameter names in order. Every input (examples and testInputs) has
@@ -445,7 +480,9 @@ public class AssessmentGenerator {
         }
         List<String> parameterNames = q.parameterNames() == null ? List.of()
                 : q.parameterNames().stream().filter(n -> n != null && !n.isBlank()).map(String::strip).toList();
-        return new GeneratedAssessment.CodingQuestion(q.title(), difficulty, q.description(), parameterNames,
+        // Only the text the candidate reads: the code and its outputs must stay exactly as they ran.
+        return new GeneratedAssessment.CodingQuestion(RealNames.replace(q.title()), difficulty,
+                RealNames.replace(q.description()), parameterNames,
                 List.copyOf(examples), q.constraints(), cleanCode(q.starterCode()), harness, reference, tests);
     }
 
@@ -488,29 +525,19 @@ public class AssessmentGenerator {
         return List.copyOf(byNormalized.values());
     }
 
-    /**
-     * Shuffles each question's answers, so the correct position is random and always matches the answer text. Each
-     * wrong answer keeps its mistake as the option's note; the correct answer has none.
-     */
+    /** Shuffles each question's answers, so the correct position is random and always matches the answer text. */
     static List<GeneratedAssessment.MultipleChoiceQuestion> shuffleOptions(List<LlmMultipleChoice> questions) {
         return questions.stream()
                 .map(q -> {
-                    List<LlmWrongAnswer> answers = new ArrayList<>(q.wrongAnswers());
-                    answers.add(new LlmWrongAnswer(null, q.correctAnswer()));
-                    Collections.shuffle(answers);
-                    List<String> options = answers.stream().map(LlmWrongAnswer::answer).toList();
-                    // Not toList(): its list rejects null, the note of the correct answer.
-                    List<String> notes = new ArrayList<>();
-                    answers.forEach(answer -> notes.add(blankToNull(answer.mistake())));
+                    List<String> options = new ArrayList<>();
+                    q.wrongAnswers().forEach(wrong -> options.add(wrong.answer()));
+                    options.add(q.correctAnswer());
+                    Collections.shuffle(options);
                     return new GeneratedAssessment.MultipleChoiceQuestion(q.topic(), q.scenario(), q.code(),
-                            q.question(), options, options.indexOf(q.correctAnswer()), q.explanation(),
-                            Collections.unmodifiableList(notes));
+                            q.question(), List.copyOf(options), options.indexOf(q.correctAnswer()),
+                            q.explanation());
                 })
                 .toList();
-    }
-
-    private static String blankToNull(String text) {
-        return text == null || text.isBlank() ? null : text.strip();
     }
 
     /**
@@ -528,13 +555,14 @@ public class AssessmentGenerator {
     record LlmCodingSet(List<LlmCodingQuestion> codingQuestions) {
     }
 
-    /** A wrong answer and the misconception that leads to it (the note shown after submitting). */
+    /** A wrong answer and the misconception that leads to it; the mistake only steers the model. */
     record LlmWrongAnswer(String mistake, String answer) {
     }
 
-    /** {@code code} is empty when the story has no code. */
+    /** {@code code} is empty when the story has no code; {@code kind} is checked, not stored. */
     record LlmStoryQuestion(
             String topic,
+            String kind,
             LlmStory scenario,
             String code,
             String question,
@@ -544,12 +572,12 @@ public class AssessmentGenerator {
             List<LlmWrongAnswer> wrongAnswers
     ) {
         LlmMultipleChoice toMultipleChoice() {
-            return new LlmMultipleChoice(topic, LlmStory.text(scenario), cleanCode(code), question, correctAnswer,
-                    wrongAnswers, explanation);
+            return new LlmMultipleChoice(topic, kind, LlmStory.text(scenario), cleanCode(code), question,
+                    correctAnswer, wrongAnswers, explanation);
         }
     }
 
-    /** {@code kind} only steers the model (see {@link QuestionPlan}); it is not stored. */
+    /** {@code kind} steers the model and is checked (see {@link QuestionKinds}); it is not stored. */
     record LlmCodeQuestion(
             String topic,
             String kind,
@@ -561,12 +589,12 @@ public class AssessmentGenerator {
             List<LlmWrongAnswer> wrongAnswers
     ) {
         LlmMultipleChoice toMultipleChoice() {
-            return new LlmMultipleChoice(topic, null, cleanCode(code), question, correctAnswer, wrongAnswers,
-                    explanation);
+            return new LlmMultipleChoice(topic, kind, null, cleanCode(code), question, correctAnswer,
+                    wrongAnswers, explanation);
         }
     }
 
-    /** {@code kind} only steers the model (see {@link QuestionPlan}); it is not stored. */
+    /** {@code kind} steers the model and is checked (see {@link QuestionKinds}); it is not stored. */
     record LlmConceptQuestion(
             String topic,
             String kind,
@@ -577,7 +605,8 @@ public class AssessmentGenerator {
             List<LlmWrongAnswer> wrongAnswers
     ) {
         LlmMultipleChoice toMultipleChoice() {
-            return new LlmMultipleChoice(topic, null, null, question, correctAnswer, wrongAnswers, explanation);
+            return new LlmMultipleChoice(topic, kind, null, null, question, correctAnswer, wrongAnswers,
+                    explanation);
         }
     }
 
@@ -612,9 +641,13 @@ public class AssessmentGenerator {
     record LlmExample(String input, String output) {
     }
 
-    /** A multiple-choice question from any group; {@code scenario} (the joined story) and {@code code} may be null. */
+    /**
+     * A multiple-choice question from any group; {@code scenario} (the joined story) and {@code code} may be null.
+     * {@code kind} is the kind of question the model wrote (see {@link QuestionKinds}).
+     */
     record LlmMultipleChoice(
             String topic,
+            String kind,
             String scenario,
             String code,
             String question,
@@ -654,7 +687,7 @@ public class AssessmentGenerator {
 
         /** A missing question: the rule checks send it to the rewrite. */
         private static final LlmMultipleChoice EMPTY =
-                new LlmMultipleChoice(null, null, null, null, null, List.of(), null);
+                new LlmMultipleChoice(null, null, null, null, null, null, List.of(), null);
 
         private final Map<Group, List<LlmMultipleChoice>> questions = new EnumMap<>(Group.class);
 

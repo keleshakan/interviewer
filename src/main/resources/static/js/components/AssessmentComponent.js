@@ -8,6 +8,8 @@ const TIMER_URGENT_MS = 60 * 1000;
 // During a section the page checks in with the server this often. That keeps the session alive (it expires after
 // 30 idle minutes, and a section can be longer) and corrects the countdown.
 const CHECK_IN_INTERVAL_MS = 5 * 60 * 1000;
+// The first leave gets a warning; leaving this many times submits and finishes the assessment (as on the server).
+const MAX_LEAVES = 2;
 const SECTION_NAMES = { mc: 'multiple-choice questions', coding: 'first coding question', coding2: 'second coding question' };
 // Keys of the server's SectionSeconds record.
 const TIME_KEYS = { mc: 'multipleChoice', coding: 'coding', coding2: 'secondCoding' };
@@ -56,7 +58,8 @@ const AssessmentComponent = {
                             questions and {{ levelMinutes.coding }} for each coding question.
                             The clock starts when the questions appear.</p>
                         <p>Once the questions appear, stay on this tab: switching to another tab or application is
-                            detected, and every time you leave is counted.</p>
+                            detected. The first time you leave you get a warning; the second time, the assessment is
+                            submitted and finished with the answers you have given so far.</p>
                     </div>
 
                     <div v-else-if="error" class="info-section">
@@ -83,6 +86,12 @@ const AssessmentComponent = {
                         </nav>
 
                         <div v-if="timeUpNote" class="alert alert-warning"><span class="alert-icon">⏱</span>{{ timeUpNote }}</div>
+                        <div v-if="endedByLeaving" class="alert alert-error"><span class="alert-icon">🚪</span>You left the
+                            assessment a second time, so it was submitted and finished with the answers you had given.</div>
+                        <div v-if="endingForLeaving" class="alert alert-warning"><span class="alert-icon">⏳</span>You left the
+                            assessment a second time: submitting your answers…</div>
+                        <div v-if="endError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ endError }}
+                            <button type="button" class="btn btn-secondary btn-inline" @click="endForLeaving">Try again</button></div>
                         <div v-if="checkInError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ checkInError }}</div>
 
                         <section v-if="section === 'mc'" class="info-section">
@@ -113,17 +122,6 @@ const AssessmentComponent = {
                             <div v-if="result" class="feedback" :class="currentResult.correct ? 'feedback-correct' : 'feedback-wrong'">
                                 <strong>{{ currentResult.correct ? 'Correct' : 'Incorrect — the correct answer is ' + letters[currentResult.correctOptionIndex] }}</strong>
                                 <p>{{ currentResult.explanation }}</p>
-                                <div v-if="yourAnswerNote || otherOptionNotes.length" class="option-notes">
-                                    <p v-if="yourAnswerNote"><strong>Why not your answer:</strong> {{ yourAnswerNote }}</p>
-                                    <template v-if="otherOptionNotes.length">
-                                        <p class="option-notes-title">{{ yourAnswerNote ? 'Why the other wrong answers are wrong' : 'Why the other answers are wrong' }}</p>
-                                        <ul>
-                                            <li v-for="note in otherOptionNotes" :key="note.index">
-                                                <strong>{{ letters[note.index] }}.</strong> {{ note.text }}
-                                            </li>
-                                        </ul>
-                                    </template>
-                                </div>
                             </div>
 
                             <div v-if="confirmingAdvance" class="submit-confirm">
@@ -297,9 +295,9 @@ const AssessmentComponent = {
                              aria-labelledby="focus-warning-title" aria-describedby="focus-warning-text">
                             <h3 id="focus-warning-title">⚠️ You left the assessment</h3>
                             <p id="focus-warning-text">You switched to another tab or application for {{ awayWarning.duration }}.
-                                Please stay on this page until you have submitted the assessment.</p>
-                            <p>Times you have left this assessment: <strong>{{ leftCount }}</strong>.
                                 The clock kept running while you were away.</p>
+                            <p><strong>This is your only warning.</strong> If you leave the assessment again, it will be
+                                submitted and finished at once, with the answers you have given so far.</p>
                             <button ref="awayOk" type="button" class="btn btn-primary" @click="awayWarning = null">
                                 Back to the assessment
                             </button>
@@ -352,7 +350,10 @@ const AssessmentComponent = {
             // True while the page itself shows a browser dialog, which also takes the focus away.
             ownDialogOpen: false,
             // Focus reports to the server, sent one after another so "back" never overtakes "left".
-            focusReports: Promise.resolve()
+            focusReports: Promise.resolve(),
+            // The second leave is ending the assessment (see endForLeaving).
+            endingForLeaving: false,
+            endError: ''
         };
     },
     computed: {
@@ -388,21 +389,6 @@ const AssessmentComponent = {
         },
         currentResult() {
             return this.result.multipleChoiceResults[this.mcIndex];
-        },
-        /** The mistake behind the wrong option the candidate picked; null when correct, unanswered or without a note. */
-        yourAnswerNote() {
-            const r = this.currentResult;
-            if (r.correct || r.yourAnswer == null || !r.optionNotes) return null;
-            return r.optionNotes[r.yourAnswer] || null;
-        },
-        /** The notes of the other wrong options, as { index, text }. */
-        otherOptionNotes() {
-            const r = this.currentResult;
-            if (!r.optionNotes) return [];
-            return r.optionNotes
-                .map((text, index) => ({ index, text }))
-                .filter(note => note.text && note.index !== r.correctOptionIndex
-                    && !(this.yourAnswerNote && note.index === r.yourAnswer));
         },
         answeredCount() {
             return this.mcAnswers.filter(a => a !== null).length;
@@ -450,6 +436,9 @@ const AssessmentComponent = {
         },
         inProgress() {
             return !!this.assessment && !this.result;
+        },
+        endedByLeaving() {
+            return !!this.result && !!this.result.endedByLeaving;
         },
         evaluationParts() {
             return [
@@ -522,6 +511,8 @@ const AssessmentComponent = {
             this.away = false;
             this.awayWarning = null;
             this.focusReports = Promise.resolve();
+            this.endingForLeaving = false;
+            this.endError = '';
             try {
                 const response = await fetch('/api/assessment?level=' + encodeURIComponent(this.level.value), {
                     method: 'POST',
@@ -546,6 +537,7 @@ const AssessmentComponent = {
         },
         /** @param auto true when the time ran out (a click passes an event instead) */
         async submit(auto) {
+            if (this.endingForLeaving) return;
             this.submitting = true;
             this.submitError = '';
             if (auto !== true) this.timeUpNote = '';
@@ -591,6 +583,7 @@ const AssessmentComponent = {
          * @param auto true when the time ran out (a click passes an event instead)
          */
         async advanceSection(auto) {
+            if (this.endingForLeaving) return;
             const current = this.timing.section;
             this.advancing = true;
             this.advanceError = '';
@@ -711,18 +704,69 @@ const AssessmentComponent = {
             this.awayStartedAt = Date.now();
             this.leftCount++;
             this.reportFocus('left');
+            if (this.leftCount >= MAX_LEAVES) {
+                this.endForLeaving();
+            }
         },
         /** The candidate is back: warn them, unless the assessment has ended meanwhile. */
         onFocusBack() {
             if (!this.away) return;
             this.away = false;
             this.reportFocus('back');
-            if (!this.inProgress) return;
+            if (!this.inProgress || this.endingForLeaving || this.leftCount >= MAX_LEAVES) return;
             const seconds = Math.max(1, Math.round((Date.now() - this.awayStartedAt) / 1000));
             this.awayWarning = {
                 duration: seconds < 60 ? seconds + (seconds === 1 ? ' second' : ' seconds') : formatSeconds(seconds) + ' minutes'
             };
             this.$nextTick(() => this.$refs.awayOk && this.$refs.awayOk.focus());
+        },
+        /**
+         * The candidate left for the second time: send the current section's answers and finish the assessment.
+         * Runs while the page is in the background; the result is waiting when the candidate comes back.
+         */
+        async endForLeaving() {
+            // A submit already running finishes the assessment by itself.
+            if (this.endingForLeaving || this.submitting || !this.inProgress) return;
+            this.endingForLeaving = true;
+            this.endError = '';
+            this.awayWarning = null;
+            this.confirmingSubmit = false;
+            this.confirmingAdvance = false;
+            this.stopTicking();
+            try {
+                // A section change already on its way is saved first; the leave must reach the server before this.
+                while (this.advancing) {
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                }
+                await this.focusReports;
+                const current = this.timing.section;
+                const response = await fetch('/api/assessment/end', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        assessmentId: this.assessment.id,
+                        section: current,
+                        multipleChoiceAnswers: current === 'mc' ? this.mcAnswers : null,
+                        codingAnswer: current === 'coding' ? this.codingAnswers[0]
+                            : current === 'coding2' ? this.codingAnswers[1] : null
+                    })
+                });
+                if (this.handleUnauthorized(response)) return;
+                const data = await response.json();
+                if (!response.ok) {
+                    this.endError = data.message || 'Could not submit the assessment.';
+                    return;
+                }
+                this.result = data;
+                this.openSection('result');
+                this.startPolling();
+            } catch (e) {
+                console.error('End error:', e);
+                this.endError = 'Could not reach the server to submit the assessment. Please try again.';
+            } finally {
+                this.endingForLeaving = false;
+            }
         },
         /**
          * Tells the server the candidate left the page or came back; the server counts and times it. Errors are

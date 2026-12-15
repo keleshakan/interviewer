@@ -35,16 +35,72 @@ class QuestionPlanTest {
                     plan.conceptQuestions().stream().map(ConceptQuestion::topic)).flatMap(s -> s).toList();
             assertThat(topics).hasSize(10).doesNotHaveDuplicates().isSubsetOf(AssessmentSchema.TOPICS);
 
-            assertThat(plan.codeQuestions()).extracting(CodeQuestion::kind)
+            assertThat(plan.codeQuestions()).extracting(q -> q.kind().name())
                     .doesNotHaveDuplicates().isSubsetOf(AssessmentSchema.CODE_KINDS);
-            assertThat(plan.conceptQuestions()).extracting(ConceptQuestion::kind)
+            assertThat(plan.conceptQuestions()).extracting(q -> q.kind().name())
                     .doesNotHaveDuplicates().isSubsetOf(AssessmentSchema.CONCEPT_KINDS);
+            assertThat(plan.storyQuestions()).extracting(q -> q.kind().name())
+                    .doesNotHaveDuplicates().isSubsetOf(AssessmentSchema.STORY_KINDS);
 
             List<Story> stories = plan.storyQuestions().stream().map(StoryQuestion::story).toList();
             assertThat(stories).extracting(Story::setting).doesNotHaveDuplicates();
             assertThat(stories).extracting(Story::role).doesNotHaveDuplicates();
             assertThat(stories).extracting(Story::opening).doesNotHaveDuplicates();
+            assertThat(stories).extracting(Story::company).doesNotHaveDuplicates().isSubsetOf(RealNames.INVENTED);
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Seniority.class)
+    void atMostOneCodeQuestionAndOneStoryAskWhatIsWrongAndEveryKindIsUsed(Seniority level) {
+        Set<String> codeKinds = new HashSet<>();
+        Set<String> storyKinds = new HashSet<>();
+        int withoutBugQuestion = 0;
+        for (long seed = 0; seed < 200; seed++) {
+            QuestionPlan plan = QuestionPlan.random(level, new Random(seed));
+            long codeWhatIsWrong = plan.codeQuestions().stream().filter(q -> q.kind().asksWhatIsWrong()).count();
+            long storyWhatIsWrong = plan.storyQuestions().stream().filter(q -> q.kind().asksWhatIsWrong()).count();
+            assertThat(codeWhatIsWrong).isLessThanOrEqualTo(1);
+            assertThat(storyWhatIsWrong).isLessThanOrEqualTo(1);
+            if (codeWhatIsWrong == 0) {
+                withoutBugQuestion++;
+            }
+            plan.codeQuestions().forEach(q -> codeKinds.add(q.kind().name()));
+            plan.storyQuestions().forEach(q -> storyKinds.add(q.kind().name()));
+            assertThat(plan.storyQuestions()).allSatisfy(q -> assertThat(QuestionKinds.OPENINGS)
+                    .contains(q.story().opening()));
+        }
+        assertThat(codeKinds).containsExactlyInAnyOrderElementsOf(AssessmentSchema.CODE_KINDS);
+        assertThat(storyKinds).containsExactlyInAnyOrderElementsOf(AssessmentSchema.STORY_KINDS);
+        assertThat(withoutBugQuestion).isGreaterThan(0);
+    }
+
+    @Test
+    void storiesMostlyBeginTheWayTheirKindSuits() {
+        int suiting = 0;
+        int total = 0;
+        for (long seed = 0; seed < 100; seed++) {
+            for (StoryQuestion q : QuestionPlan.random(Seniority.MID, new Random(seed)).storyQuestions()) {
+                total++;
+                if (q.kind().openings().contains(q.story().opening())) {
+                    suiting++;
+                }
+            }
+        }
+        assertThat(suiting).isGreaterThan(total * 8 / 10);
+    }
+
+    @Test
+    void everyStoryKindHasOpeningsAndOnlyCodeAndStoryKindsMayAskWhatIsWrong() {
+        assertThat(QuestionKinds.STORY).allSatisfy(kind -> assertThat(kind.openings()).isNotEmpty()
+                .isSubsetOf(QuestionKinds.OPENINGS));
+        assertThat(QuestionKinds.CODE.stream().filter(QuestionKinds.Kind::asksWhatIsWrong))
+                .extracting(QuestionKinds.Kind::name).containsExactly("find the bug", "choose the fix");
+        assertThat(QuestionKinds.STORY.stream().filter(QuestionKinds.Kind::asksWhatIsWrong))
+                .extracting(QuestionKinds.Kind::name).containsExactly("find the cause");
+        assertThat(QuestionKinds.CONCEPT).noneMatch(QuestionKinds.Kind::asksWhatIsWrong);
+        assertThat(QuestionKinds.byName("trace a value")).isSameAs(QuestionKinds.CODE.get(1));
+        assertThat(QuestionKinds.byName("unknown")).isNull();
     }
 
     @ParameterizedTest
@@ -114,13 +170,17 @@ class QuestionPlanTest {
         QuestionPlan plan = QuestionPlan.random(Seniority.SENIOR, new Random(7));
         String text = plan.describe();
 
-        assertThat(text).contains("storyQuestions, in this order:\n1. Topic: " + plan.storyQuestions().getFirst().topic());
+        StoryQuestion story = plan.storyQuestions().getFirst();
+        assertThat(text).contains("storyQuestions, in this order:\n1. Topic: " + story.topic() + ". Kind: "
+                + story.kind().name() + ": " + story.kind().instruction() + ". Setting: " + story.story().setting()
+                + " called " + story.story().company() + ". Your role: " + story.story().role());
         CodeQuestion code = plan.codeQuestions().getFirst();
-        assertThat(text).contains("codeQuestions, in this order:\n1. Topic: " + code.topic() + ". Kind: " + code.kind()
-                + ". The snippet is built around: " + code.theme() + ".");
+        assertThat(text).contains("codeQuestions, in this order:\n1. Topic: " + code.topic() + ". Kind: "
+                + code.kind().name() + ": " + code.kind().instruction() + ". The snippet is built around: "
+                + code.theme() + ".");
         ConceptQuestion concept = plan.conceptQuestions().getFirst();
         assertThat(text).contains("conceptQuestions, in this order:\n1. Topic: " + concept.topic()
-                + ". Kind: " + concept.kind() + ".");
+                + ". Kind: " + concept.kind().name() + ": " + concept.kind().instruction() + ".");
         List<QuestionPlan.CodingPlan> coding = plan.codingQuestions();
         assertThat(text).contains("codingQuestions, in this order:\n1. An original " + coding.get(0).difficulty()
                 + " LeetCode-style problem whose solution uses " + coding.get(0).pattern() + ".\n2. An original "

@@ -24,9 +24,9 @@ public enum Seniority {
     MID("mid", "Mid-Level", "2-5 years of experience. Focus on problem solving, clean code and REST APIs.",
             10, 15,
             """
-            - Story questions: apply knowledge to a realistic production situation: finding the cause of a described
-              bug, choosing between two designs, spotting a code smell, SQL query and index behaviour, basic thread
-              safety. Story: 3-4 sentences per paragraph, often with a code snippet of up to 15 lines.
+            - Story questions: apply knowledge to a realistic production situation, such as SQL query and index
+              behaviour, REST API design, a code smell or basic thread safety. Story: 3-4 sentences per paragraph,
+              often with a code snippet of up to 15 lines.
             - Code questions: a snippet of 10-20 lines with a few interacting parts (a small class, or two or three
               methods) that hides a common pitfall an inexperienced developer misses. The answer needs a careful
               read, not just recognising a keyword.
@@ -48,12 +48,12 @@ public enum Seniority {
               Difficulty check for every question: if a developer with 3 years of experience would answer it at
               once without hesitation, it is too easy; make it harder.
             - Story questions: every question must require reasoning about its story. Story: 3-5 sentences per
-              paragraph describing a production system, its constraints and the observed symptoms, usually with a
-              code snippet of 10-25 lines.
+              paragraph describing a production system, its constraints and the details the question needs, often
+              with a code snippet of 10-25 lines.
             - Code questions: a snippet of 15-30 lines of realistic production-style code (a small class with
               fields and several methods, threads or executors, or Spring and JPA annotations) where the obvious
               answer is wrong. Answering must require tracing several steps, thread interleavings or framework
-              behaviour; the bug must not be visible from a single line. Wrong answers are what a mid-level
+              behaviour; the answer must not be visible from a single line. Wrong answers are what a mid-level
               developer would expect.
             - Concept questions: hard and direct, testing deep knowledge rather than trivia: the Java Memory Model
               and happens-before, garbage collection, isolation levels, proxy behaviour.

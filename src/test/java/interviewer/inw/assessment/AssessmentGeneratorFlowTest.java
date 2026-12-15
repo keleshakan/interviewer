@@ -36,11 +36,11 @@ class AssessmentGeneratorFlowTest {
     /** Questions the fake reviewer flags as ambiguous, by question text ("S1?", "C2?", "K1?", ...). */
     private final Set<String> flagged = new HashSet<>();
     /** What the first multiple-choice call returns; tests may break questions in it. */
-    private final List<LlmStoryQuestion> stories = new ArrayList<>(IntStream.rangeClosed(1, 5)
+    private final List<LlmStoryQuestion> stories = new ArrayList<>(IntStream.rangeClosed(1, 3)
             .mapToObj(i -> story("S" + i, "correct S" + i)).toList());
     private final List<LlmCodeQuestion> code = new ArrayList<>(IntStream.rangeClosed(1, 3)
             .mapToObj(i -> code("C" + i, "correct C" + i)).toList());
-    private final List<LlmConceptQuestion> concepts = new ArrayList<>(IntStream.rangeClosed(1, 2)
+    private final List<LlmConceptQuestion> concepts = new ArrayList<>(IntStream.rangeClosed(1, 4)
             .mapToObj(i -> concept("K" + i, "correct K" + i)).toList());
     /** How the fake writes a rewritten question; tests may make it break the rules. */
     private Function<String, String[]> rewrittenAnswers = id -> new String[] {"correct " + id, "x", "y", "z"};
@@ -57,14 +57,14 @@ class AssessmentGeneratorFlowTest {
         assertThat(llm.prompts).extracting(LlmClient.Prompt::schemaName)
                 .containsExactly("multiple_choice", "review", "coding");
         String multipleChoice = llm.prompts.get(0).user();
-        assertThat(multipleChoice).contains("storyQuestions: exactly 5", "codeQuestions: exactly 3",
-                "conceptQuestions: exactly 2", "mistake", "answerFormat")
+        assertThat(multipleChoice).contains("storyQuestions: exactly 3", "codeQuestions: exactly 3",
+                "conceptQuestions: exactly 4", "mistake", "answerFormat")
                 .doesNotContain("LeetCode").doesNotContain("Judge").doesNotContain("- Coding:");
         String coding = llm.prompts.get(2).user();
         assertThat(coding).contains("codingQuestions: exactly 2", "Judge.print", "- Coding:")
                 .doesNotContain("storyQuestions").doesNotContain("Storytelling");
         assertThat(assessment.multipleChoiceQuestions()).extracting(MultipleChoiceQuestion::question)
-                .containsExactly("C1?", "S1?", "K1?", "S2?", "C2?", "S3?", "K2?", "S4?", "C3?", "S5?");
+                .containsExactly("C1?", "S1?", "K1?", "S2?", "C2?", "S3?", "K2?", "C3?", "K3?", "K4?");
         assertThat(assessment.codingQuestions()).hasSize(2);
     }
 
@@ -83,7 +83,7 @@ class AssessmentGeneratorFlowTest {
                 + "can be defended as correct").contains("conceptQuestions 1 (earlier version: \"K1?\")");
         assertThat(assessment.multipleChoiceQuestions()).extracting(MultipleChoiceQuestion::question)
                 .containsExactly("C1?", "S1?", "new-conceptQuestions-1?", "new-storyQuestions-1?", "C2?", "S3?",
-                        "K2?", "S4?", "C3?", "S5?");
+                        "K2?", "C3?", "K3?", "K4?");
     }
 
     @Test
@@ -115,15 +115,66 @@ class AssessmentGeneratorFlowTest {
     }
 
     @Test
+    void aQuestionThatAsksWhatIsWrongAgainstItsKindIsRewrittenButNeverFailsTheAssessment() {
+        code.set(1, new LlmCodeQuestion("Java Language", "trace a value", "int x = 1;\nSystem.out.println(x);",
+                "What is wrong with C2?", "a value", "Because.", "correct C2", wrong("C2", "correct C2")));
+
+        GeneratedAssessment assessment = generator(false).generate(Seniority.MID);
+        assertThat(llm.prompts).extracting(LlmClient.Prompt::schemaName)
+                .containsExactly("multiple_choice", "multiple_choice", "coding");
+        assertThat(llm.prompts.get(1).user()).contains("codeQuestions 1 (earlier version: \"What is wrong with C2?\"): "
+                + "it asks what is wrong, but it is a \"trace a value\" question");
+        assertThat(assessment.multipleChoiceQuestions()).extracting(MultipleChoiceQuestion::question)
+                .contains("new-codeQuestions-1?").doesNotContain("What is wrong with C2?");
+
+        rewriteFails = true;
+        assertThat(generator(false).generate(Seniority.MID).multipleChoiceQuestions())
+                .extracting(MultipleChoiceQuestion::question).contains("What is wrong with C2?");
+    }
+
+    @Test
+    void aQuestionWhoseWrongAnswersAreAboutSomethingElseIsRewritten() {
+        concepts.set(2, new LlmConceptQuestion("Collections", "core fact",
+                "Which Map implementation keeps its keys in insertion order?", "a Map implementation", "Because.",
+                "LinkedHashMap keeps insertion order", List.of(
+                        new LlmWrongAnswer("m", "Add a database index"),
+                        new LlmWrongAnswer("m", "Increase the heap size"),
+                        new LlmWrongAnswer("m", "TreeMap sorts the keys"))));
+
+        GeneratedAssessment assessment = generator(false).generate(Seniority.MID);
+
+        assertThat(llm.prompts.get(1).user()).contains("conceptQuestions 1 (earlier version: \"Which Map "
+                + "implementation keeps its keys in insertion order?\"): these wrong answers are about something "
+                + "other than the question", "\"Add a database index\", \"Increase the heap size\"");
+        assertThat(assessment.multipleChoiceQuestions()).extracting(MultipleChoiceQuestion::question)
+                .contains("new-conceptQuestions-1?");
+    }
+
+    @Test
+    void realCompanyNamesTheModelStillWritesAreReplacedEverywhere() {
+        stories.set(0, new LlmStoryQuestion("Concurrency", "next step",
+                new LlmStory("You work at Spotify.", "Spotify's playlist sync broke.", "Details."),
+                "class SpotifySync {}", "What should you check first at Spotify?", "an action", "Because.",
+                "correct S1", wrong("S1", "correct S1")));
+
+        GeneratedAssessment assessment = generator(false).generate(Seniority.MID);
+
+        MultipleChoiceQuestion story = assessment.multipleChoiceQuestions().get(1);
+        String invented = RealNames.replace("Spotify");
+        assertThat(story.question()).isEqualTo("What should you check first at " + invented + "?");
+        assertThat(story.scenario()).contains("You work at " + invented + ".").doesNotContain("Spotify");
+        assertThat(story.code()).isEqualTo("class " + invented + "Sync {}");
+        assertThat(story.options().get(story.correctOptionIndex())).isEqualTo("correct S1");
+    }
+
+    @Test
     void atMostFourQuestionsAreRewritten() {
-        for (int i = 1; i <= 5; i++) {
-            flagged.add("S" + i + "?");
-        }
-        flagged.addAll(List.of("C1?", "C2?", "C3?", "K1?", "K2?"));
+        flagged.addAll(List.of("S1?", "S2?", "S3?", "C1?", "C2?", "C3?", "K1?", "K2?", "K3?", "K4?"));
 
         generator(true).generate(Seniority.MID);
 
-        assertThat(groupSizes(llm.prompts.get(2))).containsExactly(Map.entry("storyQuestions", 4));
+        assertThat(groupSizes(llm.prompts.get(2))).containsExactly(Map.entry("storyQuestions", 3),
+                Map.entry("codeQuestions", 1));
     }
 
     @Test
@@ -175,7 +226,7 @@ class AssessmentGeneratorFlowTest {
                             .substring("Question: ".length());
                     String id = question.substring(0, question.length() - 1);
                     reviews.add(new LlmReview("r", QuestionReviewerTest.letterOf(text, n, "correct " + id),
-                            List.of(), flagged.contains(question)));
+                            List.of(), false, flagged.contains(question)));
                 }
                 return new LlmReviews(reviews);
             }
@@ -207,7 +258,7 @@ class AssessmentGeneratorFlowTest {
     }
 
     private static LlmStoryQuestion story(String id, String... answers) {
-        return new LlmStoryQuestion("Concurrency", new LlmStory("Setting.", "Situation.", "Details."), "", id + "?",
+        return new LlmStoryQuestion("Concurrency", "next step", new LlmStory("Setting.", "Situation.", "Details."), "", id + "?",
                 "a cause", "Because.", answers[0], wrong(id, answers));
     }
 

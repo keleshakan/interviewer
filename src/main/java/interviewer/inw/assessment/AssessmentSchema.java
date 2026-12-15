@@ -31,13 +31,15 @@ final class AssessmentSchema {
      * The 10 multiple-choice questions: story questions, code questions (about a code snippet) and concept
      * questions (short and direct). {@link AssessmentGenerator#mixQuestions} interleaves them.
      */
-    static final int STORY_QUESTIONS = 5;
+    // 30% narrative (story) questions, 70% direct ones (code snippets and concept questions).
+    static final int STORY_QUESTIONS = 3;
     static final int CODE_QUESTIONS = 3;
-    static final int CONCEPT_QUESTIONS = 2;
+    static final int CONCEPT_QUESTIONS = 4;
 
-    /** {@link QuestionPlan} gives each code question and each concept question a different kind. */
-    static final List<String> CODE_KINDS = List.of("predict the output", "find the bug", "choose the fix");
-    static final List<String> CONCEPT_KINDS = List.of("concept check", "best practice", "compare options");
+    /** {@link QuestionPlan} gives every question of a group a different kind (see {@link QuestionKinds}). */
+    static final List<String> STORY_KINDS = QuestionKinds.names(QuestionKinds.STORY);
+    static final List<String> CODE_KINDS = QuestionKinds.names(QuestionKinds.CODE);
+    static final List<String> CONCEPT_KINDS = QuestionKinds.names(QuestionKinds.CONCEPT);
 
     /** Code questions must have a snippet; the grammar won't let the model close the string before this length. */
     static final int MIN_CODE_LENGTH = 40;
@@ -57,7 +59,7 @@ final class AssessmentSchema {
     private static final String SETTING = "Paragraph 1 of the story: the company, its product or system, "
             + "and your role in the team";
 
-    /** The mistake behind a wrong answer: shown to the candidate after submitting ("why not this answer"). */
+    /** The mistake behind a wrong answer; it only steers the model. */
     static final int MAX_MISTAKE = 200;
     /** What kind of answer all four options are; it only steers the model. */
     static final int MAX_ANSWER_FORMAT = 120;
@@ -81,8 +83,9 @@ final class AssessmentSchema {
     private static final Map<String, Object> WRONG_ANSWERS = array(object(props(
             "mistake", string("A specific, common misconception about this exact question, such as \"thinks == "
                     + "compares the contents of two Strings\"", 0, MAX_MISTAKE),
-            "answer", shortText("The answer a candidate with that misconception would choose: in the answerFormat, "
-                    + "about as long as correctAnswer, without a letter prefix")
+            "answer", shortText("A near miss: the same kind of thing as correctAnswer, about the same subject and "
+                    + "using the same names, that a candidate with that misconception would choose; in the "
+                    + "answerFormat, about as long as correctAnswer, without a letter prefix")
     )), 3);
 
     /** The number of LeetCode-style coding questions; each has its own timed section. */
@@ -90,12 +93,14 @@ final class AssessmentSchema {
 
     private static final Map<String, Object> STORY_QUESTION = object(props(
         "topic", oneOf(TOPICS, "The topic this question tests"),
+        // Chosen before the story is written, so the model commits to the planned kind of question.
+        "kind", oneOf(STORY_KINDS, "The kind of question"),
         // Three required paragraphs, so the grammar forces a full story before every question.
         "scenario", story(SETTING,
-                "Paragraph 2: what happened, in order, with concrete details such as colleagues' names, "
-                        + "numbers and times",
-                "Paragraph 3: what you observed: logs, metrics or error messages (code goes in the "
-                        + "code field, not here)"),
+                "Paragraph 2: what happened or what is planned, in order, with concrete details such as "
+                        + "colleagues' names, numbers and times",
+                "Paragraph 3: the details the question needs: numbers, requirements, constraints, logs or "
+                        + "messages (code goes in the code field, not here)"),
         "code", code("The Java code the story is about, with real line breaks and no markdown "
                 + "fences, or an empty string when the story has no code", 0),
         "question", text("The question about the story, asked after it"),
@@ -178,6 +183,8 @@ final class AssessmentSchema {
                 "reasoning", string("Solve the question yourself in at most two sentences", 0, MAX_REVIEW_REASONING),
                 "answer", oneOf(OPTION_LETTERS, "The letter of the option you think is correct"),
                 "unrelatedOptions", array(oneOf(OPTION_LETTERS, "An option that does not answer this question"), 0, 3),
+                "giveaway", bool("True if someone who does not know the subject could still pick the right option, "
+                        + "because it is the only one that fits the question"),
                 "ambiguous", bool("True if an expert could defend more than one option as correct")
         )), questions)));
     }

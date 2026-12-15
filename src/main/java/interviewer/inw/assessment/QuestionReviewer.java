@@ -15,7 +15,7 @@ import java.util.Set;
 /**
  * Lets the model check the generated multiple-choice questions in a separate call: it solves each one blind (the
  * correct answer is not marked), names options that do not answer the question and says whether more than one
- * option can be defended. A fresh context catches mistakes the writing call talked itself into. Best effort: when
+ * option can be defended, and whether the right option is easy to guess because the others do not fit. A fresh context catches mistakes the writing call talked itself into. Best effort: when
  * the review fails, nothing is flagged.
  */
 final class QuestionReviewer {
@@ -93,6 +93,10 @@ final class QuestionReviewer {
         if (!unrelated.isEmpty()) {
             reasons.add("these answers do not answer the question: " + String.join(", ", unrelated));
         }
+        if (Boolean.TRUE.equals(review.giveaway()) || unrelated.size() >= 2) {
+            reasons.add("the right answer is easy to guess, because it is the only one that fits the question; every "
+                    + "wrong answer must be a plausible answer to this same question, about the same subject");
+        }
         if (Boolean.TRUE.equals(review.ambiguous())) {
             reasons.add("more than one answer can be defended as correct");
         }
@@ -115,9 +119,12 @@ final class QuestionReviewer {
                 For every question, in order:
                 - reasoning: solve it yourself in at most two sentences, tracing the code when there is code;
                 - answer: the letter of the option you think is correct;
-                - unrelatedOptions: the letters of options that do not answer this question at all, because they are
-                  about another subject or are not the kind of answer the question asks for. A plausible but wrong
-                  answer is not unrelated. Usually this list is empty;
+                - unrelatedOptions: the letters of options a candidate could rule out without knowing the answer,
+                  because they are about another subject or are not the kind of answer the question asks for (for
+                  example the question asks for a Map implementation and the option is a database setting). A
+                  plausible but wrong answer is not unrelated;
+                - giveaway: true if someone who does not know the subject could still pick the right option, because
+                  it is the only one that fits the question;
                 - ambiguous: true only if an expert could defend more than one option as correct, for example because
                   the question leaves out a fact that decides the answer.
                 """.formatted(questions.size(), level.label()));
@@ -147,6 +154,7 @@ final class QuestionReviewer {
     record LlmReviews(List<LlmReview> reviews) {
     }
 
-    record LlmReview(String reasoning, String answer, List<String> unrelatedOptions, Boolean ambiguous) {
+    record LlmReview(String reasoning, String answer, List<String> unrelatedOptions, Boolean giveaway,
+                     Boolean ambiguous) {
     }
 }

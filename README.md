@@ -6,12 +6,17 @@ An AI-powered technical assessment platform for Java developers. It generates a 
 
 - **Three levels:** Junior, Mid-Level and Senior, each with its own difficulty.
 - **Each assessment has:**
-  - 10 multiple-choice questions: story questions, code-snippet questions and concept questions. Every wrong answer
-    comes from a common mistake, which is shown after submitting ("why not this answer"). The AI checks each question
-    by solving it blind and rewrites the ones it flags (`assessment.review.enabled`);
+  - 10 multiple-choice questions: 70% direct (3 code-snippet and 4 concept questions) and 30% narrative (3 story
+    questions), each of a different kind (predict the output, trace a value, compile or run outcome, API behaviour,
+    core fact, next step, estimate a number, review a change, ...; at most one code question asks for a bug or a fix).
+    Every wrong answer is a near miss built from a common mistake. The server and the AI check each question (blind
+    solve, off-topic or easy-to-guess answers) and rewrite the ones they flag (`assessment.review.enabled`). Stories
+    use invented company names; a real company or app (Spotify, Netflix, ...) the model still writes is replaced;
   - 2 LeetCode-style coding questions (Easy, Medium or Medium-hard by level), each built on a different algorithm
     pattern: you implement one method of `class Solution`.
 - **40 minutes:** 10 for the multiple-choice questions and 15 for each coding question.
+- **Stay on the page:** leaving the assessment (another tab, window or application) gives one warning; leaving a
+  second time submits and finishes it with the answers given so far.
 - **Points out of 100:** 4 per correct multiple-choice question (40) and up to 30 per coding question.
 - **Automatic grading:** coding answers are run against hidden tests and reviewed by the AI.
 - **Learn from Mistakes:** results grouped by topic, weakest topic first.
