@@ -17,7 +17,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Checks the answer key of a code question by running its snippet: the small model sometimes traces code wrongly.
+ * Checks the answer key of a code question by running its snippet: the model sometimes traces code wrongly.
  * Only strong evidence counts; anything uncertain (the snippet needs context, the answer describes the output in
  * words or hedges, the run differs between two tries, our wrapping may have changed the result) is SKIPPED rather
  * than flagged.

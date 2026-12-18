@@ -1,5 +1,7 @@
 # Interviewer: plan for features A-G (2026-12-15)
 
+> Note: LM Studio was replaced by Claude on 2026-12-18 (today through the Claude Code CLI, no API key); see `docs/ARCHITECTURE.md`.
+
 Author: manager-subagent. Based on the working tree of 2026-12-15 (`master`, last commit `8d98eb5`, one uncommitted
 change in `AssessmentComponent.js`: three lines removed from the "Generating" box. **Keep that change**; nobody
 reverts it).

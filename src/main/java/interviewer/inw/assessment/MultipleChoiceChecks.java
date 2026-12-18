@@ -23,6 +23,9 @@ final class MultipleChoiceChecks {
     /** ...and at least this long (short answers such as "3" and "10" may differ a lot). */
     static final int GIVEAWAY_MIN_LENGTH = 40;
 
+    /** The model may overshoot the limits it is told about a little; only fields this many times longer fail. */
+    static final double LENGTH_TOLERANCE = 1.5;
+
     // "All of the above", "None of these", "Both A and B": the options are shuffled, so these make no sense.
     private static final Pattern CATCH_ALL = Pattern.compile(
             "(?i)\\b(all|none|both|neither) of (the )?(above|these|them|options|answers|previous)\\b"
@@ -161,6 +164,7 @@ final class MultipleChoiceChecks {
         if (isBlank(q.question())) {
             problems.add("the question is empty");
         }
+        problems.addAll(lengthProblems(q));
         if (isBlank(q.correctAnswer())) {
             problems.add("the correct answer is empty");
             return problems;
@@ -193,6 +197,36 @@ final class MultipleChoiceChecks {
                     + "it away");
         }
         return problems;
+    }
+
+    /**
+     * Fields longer than {@link AssessmentSchema} allows, with {@link #LENGTH_TOLERANCE}. The API does not enforce the
+     * limits, so a model stuck repeating itself is caught here.
+     */
+    static List<String> lengthProblems(LlmMultipleChoice q) {
+        List<String> problems = new ArrayList<>();
+        // The scenario is three paragraphs joined together.
+        checkLength(problems, "the story", q.scenario(), 3 * AssessmentSchema.MAX_TEXT);
+        checkLength(problems, "the code", q.code(), AssessmentSchema.MAX_CODE);
+        checkLength(problems, "the question", q.question(), AssessmentSchema.MAX_TEXT);
+        checkLength(problems, "the explanation", q.explanation(), AssessmentSchema.MAX_TEXT);
+        checkLength(problems, "the correct answer", q.correctAnswer(), AssessmentSchema.MAX_SHORT);
+        if (q.wrongAnswers() != null) {
+            for (AssessmentGenerator.LlmWrongAnswer w : q.wrongAnswers()) {
+                if (w != null) {
+                    checkLength(problems, "a wrong answer", w.answer(), AssessmentSchema.MAX_SHORT);
+                    checkLength(problems, "a mistake", w.mistake(), AssessmentSchema.MAX_MISTAKE);
+                }
+            }
+        }
+        return problems;
+    }
+
+    /** Adds a problem when {@code text} is more than {@link #LENGTH_TOLERANCE} times the limit. */
+    static void checkLength(List<String> problems, String field, String text, int max) {
+        if (text != null && text.length() > max * LENGTH_TOLERANCE) {
+            problems.add(field + " is far too long (" + text.length() + " characters, at most " + max + ")");
+        }
     }
 
     private static List<String> wrongAnswers(LlmMultipleChoice q) {

@@ -36,7 +36,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** Per-section time limits: a mid-level assessment has 10 min multiple choice and 15 min per coding question. */
+/** Per-section time limits: a mid-level assessment has 15 min multiple choice and 20 min per coding question. */
 class AssessmentControllerTest {
 
     private static final Instant START = Instant.parse("2026-12-11T10:00:00Z");
@@ -68,9 +68,9 @@ class AssessmentControllerTest {
         AssessmentView view = controller.begin(session, Seniority.MID, ASSESSMENT);
         assessmentId = view.id();
         assertThat(view.timing().section()).isEqualTo("mc");
-        assertThat(view.timing().deadline()).isEqualTo(START.plus(Duration.ofMinutes(10)).toEpochMilli());
+        assertThat(view.timing().deadline()).isEqualTo(START.plus(Duration.ofMinutes(15)).toEpochMilli());
         assertThat(view.timing().serverNow()).isEqualTo(START.toEpochMilli());
-        assertThat(view.timing().limits()).isEqualTo(new SectionSeconds(10 * 60, 15 * 60, 15 * 60));
+        assertThat(view.timing().limits()).isEqualTo(new SectionSeconds(15 * 60, 20 * 60, 20 * 60));
     }
 
     @Test
@@ -141,7 +141,7 @@ class AssessmentControllerTest {
         assertThat(view.level()).isEqualTo("mid");
         assertThat(view.multipleChoiceQuestions()).hasSize(3);
         assertThat(view.timing().serverNow()).isEqualTo(claimed.toEpochMilli());
-        assertThat(view.timing().deadline()).isEqualTo(claimed.plus(Duration.ofMinutes(10)).toEpochMilli());
+        assertThat(view.timing().deadline()).isEqualTo(claimed.plus(Duration.ofMinutes(15)).toEpochMilli());
         assertThat(stored().id()).isEqualTo(view.id());
         assertThat(stored().sectionStartedAt()).isEqualTo(claimed);
         assertThat(session.getAttribute(GenerationController.SESSION_KEY)).isNull();
@@ -156,7 +156,7 @@ class AssessmentControllerTest {
 
         assertThat(result.late()).isFalse();
         assertThat(result.timing().section()).isEqualTo("coding");
-        assertThat(result.timing().deadline()).isEqualTo(clock.instant().plus(Duration.ofMinutes(15)).toEpochMilli());
+        assertThat(result.timing().deadline()).isEqualTo(clock.instant().plus(Duration.ofMinutes(20)).toEpochMilli());
         StoredAssessment stored = stored();
         // Missing answers are padded as unanswered.
         assertThat(stored.multipleChoiceAnswers()).containsExactly(1, 2, null);
@@ -165,25 +165,25 @@ class AssessmentControllerTest {
 
     @Test
     void answersWithinTheGracePeriodCountButTheTimeUsedIsCappedAtTheLimit() {
-        clock.advance(Duration.ofMinutes(10).plusSeconds(30));
+        clock.advance(Duration.ofMinutes(15).plusSeconds(30));
 
         AdvanceResult result = body(controller.advance(mc(List.of(0, 0, 0)), session));
 
         assertThat(result.late()).isFalse();
         assertThat(stored().multipleChoiceAnswers()).containsExactly(0, 0, 0);
-        assertThat(stored().timeUsed().multipleChoice()).isEqualTo(10 * 60);
+        assertThat(stored().timeUsed().multipleChoice()).isEqualTo(15 * 60);
     }
 
     @Test
     void answersAfterTheGracePeriodAreNotCounted() {
-        clock.advance(Duration.ofMinutes(10).plus(AssessmentController.GRACE).plusSeconds(1));
+        clock.advance(Duration.ofMinutes(15).plus(AssessmentController.GRACE).plusSeconds(1));
 
         AdvanceResult result = body(controller.advance(mc(List.of(0, 1, 2)), session));
 
         assertThat(result.late()).isTrue();
         assertThat(result.timing().section()).isEqualTo("coding");
         assertThat(stored().multipleChoiceAnswers()).containsExactly(null, null, null);
-        assertThat(stored().timeUsed().multipleChoice()).isEqualTo(10 * 60);
+        assertThat(stored().timeUsed().multipleChoice()).isEqualTo(15 * 60);
     }
 
     @Test
@@ -196,7 +196,7 @@ class AssessmentControllerTest {
         AssessmentController.TimingView timing = body(controller.timing(assessmentId, session));
 
         assertThat(timing.section()).isEqualTo("coding");
-        assertThat(timing.deadline()).isEqualTo(codingStarted.plus(Duration.ofMinutes(15)).toEpochMilli());
+        assertThat(timing.deadline()).isEqualTo(codingStarted.plus(Duration.ofMinutes(20)).toEpochMilli());
         assertThat(timing.serverNow()).isEqualTo(clock.instant().toEpochMilli());
         assertThat(stored()).isEqualTo(before);
     }
@@ -240,7 +240,7 @@ class AssessmentControllerTest {
         body(controller.advance(mc(List.of(0, 1, 2)), session));
         AdvanceResult second = body(controller.advance(coding("code"), session));
         assertThat(second.timing().section()).isEqualTo("coding2");
-        assertThat(second.timing().deadline()).isEqualTo(clock.instant().plus(Duration.ofMinutes(15)).toEpochMilli());
+        assertThat(second.timing().deadline()).isEqualTo(clock.instant().plus(Duration.ofMinutes(20)).toEpochMilli());
 
         ResponseEntity<?> response = controller.advance(
                 new AdvanceRequest(assessmentId, "coding2", null, "more code"), session);
@@ -260,7 +260,7 @@ class AssessmentControllerTest {
     void aFullRunGradesTheLockedAnswersAndRecordsTheTimeUsed() {
         clock.advance(Duration.ofMinutes(8));
         body(controller.advance(mc(List.of(0, 0, 2)), session));
-        clock.advance(Duration.ofMinutes(16)); // over the 15-minute limit, within the grace period
+        clock.advance(Duration.ofMinutes(21)); // over the 20-minute limit, within the grace period
         body(controller.advance(coding("my code"), session));
         clock.advance(Duration.ofMinutes(4));
 
@@ -270,9 +270,9 @@ class AssessmentControllerTest {
         // Question i has correct option i: answers 0, 0, 2 get questions 1 and 3 right.
         assertThat(result.correctCount()).isEqualTo(2);
         assertThat(result.late()).isFalse();
-        SectionSeconds expected = new SectionSeconds(8 * 60, 15 * 60, 4 * 60);
+        SectionSeconds expected = new SectionSeconds(8 * 60, 20 * 60, 4 * 60);
         assertThat(result.timeUsed()).isEqualTo(expected);
-        assertThat(result.limits()).isEqualTo(new SectionSeconds(10 * 60, 15 * 60, 15 * 60));
+        assertThat(result.limits()).isEqualTo(new SectionSeconds(15 * 60, 20 * 60, 20 * 60));
         assertThat(result.focusLoss()).isEqualTo(FocusLoss.NONE);
         // 4 points per correct question; this test assessment has 3 questions, so 12 + 2 x 30 coding.
         assertThat(result.points()).isEqualTo(new AssessmentController.PointsView(8, 12, 30, 72));
@@ -286,13 +286,13 @@ class AssessmentControllerTest {
     void aLateSecondCodingAnswerIsNotCounted() {
         body(controller.advance(mc(List.of(0, 1, 2)), session));
         body(controller.advance(coding("my code"), session));
-        clock.advance(Duration.ofMinutes(15).plus(AssessmentController.GRACE).plusSeconds(1));
+        clock.advance(Duration.ofMinutes(20).plus(AssessmentController.GRACE).plusSeconds(1));
 
         SubmissionResult result = body(controller.submit(
                 new SubmissionRequest(assessmentId, "my second code"), session, USER));
 
         assertThat(result.late()).isTrue();
-        assertThat(result.timeUsed().secondCoding()).isEqualTo(15 * 60);
+        assertThat(result.timeUsed().secondCoding()).isEqualTo(20 * 60);
         verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("my code", "")),
                 any(), any());
     }
@@ -305,18 +305,18 @@ class AssessmentControllerTest {
         AssessmentView view = testPhase.begin(testSession, Seniority.MID, ASSESSMENT);
         Instant started = clock.instant();
 
-        // At 50%: 10 min -> 5, 15 min -> 8 (7.5 rounded).
-        assertThat(view.timing().limits()).isEqualTo(new SectionSeconds(5 * 60, 8 * 60, 8 * 60));
-        assertThat(view.timing().deadline()).isEqualTo(started.plus(Duration.ofMinutes(5)).toEpochMilli());
+        // At 50%: 15 min -> 8 (7.5 rounded), 20 min -> 10.
+        assertThat(view.timing().limits()).isEqualTo(new SectionSeconds(8 * 60, 10 * 60, 10 * 60));
+        assertThat(view.timing().deadline()).isEqualTo(started.plus(Duration.ofMinutes(8)).toEpochMilli());
 
-        clock.advance(Duration.ofMinutes(6)); // over the 5-minute limit, within the grace period
+        clock.advance(Duration.ofMinutes(9)); // over the 8-minute limit, within the grace period
         AdvanceResult result = body(testPhase.advance(
                 new AdvanceRequest(view.id(), "mc", List.of(0, 1, 2), null), testSession));
 
         assertThat(result.late()).isFalse();
-        assertThat(result.timing().deadline()).isEqualTo(clock.instant().plus(Duration.ofMinutes(8)).toEpochMilli());
+        assertThat(result.timing().deadline()).isEqualTo(clock.instant().plus(Duration.ofMinutes(10)).toEpochMilli());
         StoredAssessment stored = (StoredAssessment) testSession.getAttribute("currentAssessment");
-        assertThat(stored.timeUsed().multipleChoice()).isEqualTo(5 * 60);
+        assertThat(stored.timeUsed().multipleChoice()).isEqualTo(8 * 60);
     }
 
     @Test
@@ -336,7 +336,7 @@ class AssessmentControllerTest {
     @Test
     void theTimeLimitsOfEveryLevelAreListed() {
         assertThat(controller.timeLimits()).containsOnlyKeys("junior", "mid", "senior")
-                .containsEntry("senior", new SectionSeconds(10 * 60, 15 * 60, 15 * 60));
+                .containsEntry("senior", new SectionSeconds(15 * 60, 20 * 60, 20 * 60));
     }
 
     @Test

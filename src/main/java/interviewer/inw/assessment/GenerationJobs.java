@@ -99,9 +99,9 @@ public class GenerationJobs {
     /**
      * Resumes the session's job ({@code currentJobId}, may be null) when it is of this level and still useful;
      * refuses when it is an active job of another level; otherwise drops it and queues a new job, after checking
-     * that LM Studio answers.
+     * that the claude command is available.
      *
-     * @throws LlmException when LM Studio cannot be reached or the model is missing (nothing is queued)
+     * @throws LlmException when the claude command is missing (nothing is queued)
      */
     Start start(Seniority level, String currentJobId) {
         synchronized (this) {
@@ -119,7 +119,7 @@ public class GenerationJobs {
                 jobs.remove(current.id());
             }
         }
-        // Outside the lock: the check may take seconds when LM Studio is slow to answer.
+        // Outside the lock: the check is cheap, but keep it out of the lock.
         llmClient.checkAvailable();
 
         GenerationJob job = new GenerationJob(UUID.randomUUID().toString(), level, GenerationJob.Source.GENERATED,

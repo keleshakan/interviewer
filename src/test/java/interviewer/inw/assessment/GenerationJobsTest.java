@@ -276,8 +276,8 @@ class GenerationJobsTest {
     }
 
     @Test
-    void nothingIsQueuedWhenLmStudioIsDown() {
-        doThrow(new LlmException("Cannot reach LM Studio")).when(llmClient).checkAvailable();
+    void nothingIsQueuedWhenClaudeIsMissing() {
+        doThrow(new LlmException("The claude command was not found. Install Claude Code or set llm.command.")).when(llmClient).checkAvailable();
 
         assertThatThrownBy(() -> jobs.start(Seniority.MID, null)).isInstanceOf(LlmException.class);
         assertThat(jobs.backlog()).isZero();

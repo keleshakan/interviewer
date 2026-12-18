@@ -261,6 +261,16 @@ class AssessmentGeneratorTest {
     private static final List<LlmWrongAnswer> WRONG = List.of(new LlmWrongAnswer("thinks B", "B"),
             new LlmWrongAnswer("thinks C", "C"), new LlmWrongAnswer("thinks D", "D"));
 
+    @Test
+    void aCodingFieldFarOverTheSchemaLimitIsAProblem() {
+        LlmCodingQuestion ok = coding(List.of(new LlmExample("6\n3", "2")), DIVIDE, List.of("6\n3"));
+        assertThat(AssessmentGenerator.codingLengthProblems(ok)).isEmpty();
+
+        LlmCodingQuestion stuck = coding(List.of(new LlmExample("6\n3", "2")), DIVIDE,
+                List.of("12345\n".repeat(2000)));
+        assertThat(AssessmentGenerator.codingLengthProblems(stuck)).anyMatch(p -> p.contains("a test input"));
+    }
+
     private static LlmCodingQuestion coding(List<LlmExample> examples, String reference, List<String> testInputs) {
         return new LlmCodingQuestion("Divide", "Return a divided by b.", List.of("a", "b"), examples,
                 "1 <= a, b <= 100", "class Solution {}", reference, HARNESS, testInputs);

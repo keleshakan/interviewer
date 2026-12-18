@@ -107,6 +107,17 @@ class AssessmentGeneratorFlowTest {
     }
 
     @Test
+    void aFieldFarOverTheLengthLimitIsRewrittenLikeAnyBrokenQuestion() {
+        concepts.set(1, concept("K2", "x".repeat(AssessmentSchema.MAX_SHORT * 2), "a", "b", "c"));
+
+        GeneratedAssessment assessment = generator(false).generate(Seniority.SENIOR);
+
+        assertThat(llm.prompts.get(1).user()).contains("far too long");
+        assertThat(assessment.multipleChoiceQuestions()).extracting(MultipleChoiceQuestion::question)
+                .contains("new-conceptQuestions-1?").doesNotContain("K2?");
+    }
+
+    @Test
     void aRewriteThatBreaksTheRulesKeepsAFlaggedQuestionButFailsABrokenOne() {
         flagged.add("S1?");
         rewrittenAnswers = id -> new String[] {"same", "same", "y", "z"};

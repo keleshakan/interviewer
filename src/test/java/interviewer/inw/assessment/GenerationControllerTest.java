@@ -75,8 +75,8 @@ class GenerationControllerTest {
     }
 
     @Test
-    void lmStudioDownIsABadGateway() {
-        LlmException down = new LlmException("Cannot reach LM Studio at http://localhost:1235/v1.");
+    void claudeDownIsABadGateway() {
+        LlmException down = new LlmException("Cannot reach the Claude API.");
         when(jobs.start(Seniority.MID, null)).thenThrow(down);
 
         assertThatThrownBy(() -> controller.start("mid", session)).isSameAs(down);

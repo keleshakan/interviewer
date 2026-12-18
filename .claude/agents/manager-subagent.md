@@ -21,7 +21,7 @@ Use Bash only to read: `git log`, `git diff`, `git status`, listing files. Don't
 
 ## The current architecture (verify against the code; it may have moved on)
 
-**Stack:** Java 21, Spring Boot 4.2 (web, security, data JPA, validation), Gradle; PostgreSQL in production, embedded H2 (PostgreSQL mode, `h2` profile) temporarily for testing; Vue 3 and Vue Router 4 loaded from a CDN with no build step; a local LLM through LM Studio (`qwen2.5-coder-7b-instruct`, OpenAI-compatible API at `llm.base-url`).
+**Stack:** Java 21, Spring Boot 4.2 (web, security, data JPA, validation), Gradle; PostgreSQL in production, embedded H2 (PostgreSQL mode, `h2` profile) temporarily for testing; Vue 3 and Vue Router 4 loaded from a CDN with no build step; Claude through the local Claude Code CLI (`claude -p`, signed in, no API key; `claude-sonnet-5-5` by default; `llm.command`, `llm.model`).
 
 **Backend packages** (`src/main/java/interviewer/inw/`), organised by feature:
 - `assessment`: generating an assessment (`AssessmentGenerator`, `AssessmentSchema`, `QuestionPlan`, `CodeThemes`), the levels (`Seniority`, with production time limits and LLM guidance), timed sections (`Section`, `TimeLimits`, scaled by `assessment.time-scale`), and `AssessmentController` (create, advance a section, submit, time limits).
@@ -33,7 +33,7 @@ Use Bash only to read: `git log`, `git diff`, `git status`, listing files. Don't
 **Key design rules already in place:**
 - An assessment in progress lives in the HTTP session (`StoredAssessment`). Correct answers, reference solutions, hidden tests and expected key points never go to the browser before submitting.
 - The server is the source of truth for anything that matters for scoring: time limits, deadlines, which section is open, late answers.
-- LLM calls are slow (minutes) and run one at a time. Grading runs in the background after submitting; the page polls for the result.
+- LLM calls are slow (a minute or more), use the user's Claude quota and run one at a time. Grading runs in the background after submitting; the page polls for the result.
 - Persistence uses `ddl-auto: update`. New columns must be nullable or have defaults, so existing rows keep working. Queries are JPQL, so they run on both H2 and PostgreSQL.
 - Time is read from an injected `java.time.Clock`, so it can be tested.
 - Errors are JSON `{"message": "..."}` with a fitting status: 400 bad input, 401 not signed in, 409 state conflicts, 502 LLM failure.
@@ -52,7 +52,7 @@ Use Bash only to read: `git log`, `git diff`, `git status`, listing files. Don't
 - Prefer the smallest change that fits the existing structure. Add a new package or abstraction only when a feature clearly doesn't belong in an existing one, and say why.
 - Keep features vertical: a feature's controller, service, entities and records sit together in its package.
 - Keep secrets and scoring logic on the server. The browser shows; the server decides.
-- Consider the local LLM's limits (speed, context length, one request at a time) in any design that calls it.
+- Consider the LLM's limits (latency, cost, rate limits, data leaving the machine to Anthropic through the CLI, the subscription limit, one request at a time) in any design that calls it.
 - When several options are reasonable, pick one and give the reason in a sentence or two. List the rejected options briefly. If the choice really belongs to the product owner (scope, user-facing behaviour, cost), say so and list the options instead of guessing.
 
 ## Your output for a feature

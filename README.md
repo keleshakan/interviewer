@@ -1,6 +1,6 @@
 # Interviewer
 
-An AI-powered technical assessment platform for Java developers. It generates a fresh assessment for each candidate, matched to their seniority, and grades the answers. The AI model runs locally through [LM Studio](https://lmstudio.ai/), so no data leaves the machine.
+An AI-powered technical assessment platform for Java developers. It generates a fresh assessment for each candidate, matched to their seniority, and grades the answers. The AI is Claude, called through the [Anthropic API](https://docs.anthropic.com/). Prompts (including the candidate's code answers) and the model's answers are sent to Anthropic, so the data does leave the machine.
 
 ## Features
 
@@ -17,8 +17,8 @@ An AI-powered technical assessment platform for Java developers. It generates a 
   - 2 LeetCode-style coding questions (Easy, Medium or Medium-hard by level), each built on a different algorithm
     pattern: you implement one method of `class Solution`.
 - **Live progress while the assessment is prepared** (writing, checking, reviewing, coding questions), with elapsed
-  time and a Cancel button. The app checks that LM Studio is running before it starts.
-- **40 minutes:** 10 for the multiple-choice questions and 15 for each coding question.
+  time and a Cancel button. The app checks that the claude command is available before it starts.
+- **55 minutes:** 15 for the multiple-choice questions and 20 for each coding question.
 - **Stay on the page:** leaving the assessment (another tab, window or application) gives one warning; leaving a
   second time submits and finishes it with the answers given so far.
 - **Points out of 100:** 4 per correct multiple-choice question (40) and up to 30 per coding question.
@@ -29,24 +29,25 @@ An AI-powered technical assessment platform for Java developers. It generates a 
 
 ## Tech stack
 
-Java 21, Spring Boot 4.2, Spring Security, PostgreSQL, Vue 3, and LM Studio running `qwen2.5-coder-7b-instruct`.
+Java 21, Spring Boot 4.2, Spring Security, PostgreSQL, Vue 3, and Claude through the local Claude Code CLI (`claude-sonnet-5-5` by default).
 
 ## Getting started
 
 **Prerequisites:**
 - JDK 21. A full JDK is needed, because coding answers are compiled.
 - PostgreSQL.
-- LM Studio with `qwen2.5-coder-7b-instruct` loaded and its local server started.
+- Claude Code installed and signed in: the `claude` command is on the PATH (or in `~/.local/bin`), and you ran `claude` once and signed in with `/login`. No API key is needed; any Anthropic key or token in the environment is hidden from the CLI. Set `LLM_COMMAND` (`llm.command`) if the command has another name or path, and `LLM_MODEL` to use another model.
+- Note: assessment prompts, including candidate answers, are sent to Anthropic through Claude Code, and the usage counts against your Claude account or subscription.
 
 **Steps:**
-1. Set the database connection and the LM Studio URL in `src/main/resources/application.yaml`.
+1. Set the database connection in `src/main/resources/application.yaml`.
 2. Run:
 
    ```powershell
    .\gradlew.bat bootRun
    ```
 
-3. Open <http://localhost:8080>, register, and start an interview.
+3. Open <http://localhost:8090>, register, and start an interview.
 
 ## Tests
 

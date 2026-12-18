@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
 
@@ -21,7 +22,7 @@ import java.util.Set;
 final class QuestionReviewer {
 
     /** Reasoning of at most 300 characters plus the verdict, for every question. */
-    static final int MAX_REVIEW_TOKENS = 2500;
+    static final int MAX_REVIEW_TOKENS = 4000;
 
     private static final String SYSTEM_PROMPT = """
             You are a strict senior Java interviewer checking an assessment before candidates see it.
@@ -46,8 +47,8 @@ final class QuestionReviewer {
         List<List<String>> options = questions.stream().map(q -> shuffledOptions(q, random)).toList();
         LlmReviews result;
         try {
-            result = llmClient.chat(new LlmClient.Prompt(SYSTEM_PROMPT, prompt(level, questions, options), "review",
-                    AssessmentSchema.review(questions.size()), MAX_REVIEW_TOKENS, 0.0), LlmReviews.class);
+            result = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT, prompt(level, questions, options), "review",
+                    AssessmentSchema.review(questions.size()), MAX_REVIEW_TOKENS), LlmReviews.class);
         } catch (GenerationCancelledException e) {
             throw e;
         } catch (RuntimeException e) {
@@ -80,7 +81,7 @@ final class QuestionReviewer {
     static List<String> flags(LlmReview review, List<String> options, String correctAnswer) {
         List<String> reasons = new ArrayList<>();
         String correctLetter = LETTERS.get(options.indexOf(correctAnswer));
-        int chosen = review.answer() == null ? -1 : LETTERS.indexOf(review.answer());
+        int chosen = review.answer() == null ? -1 : LETTERS.indexOf(review.answer().strip().toUpperCase(Locale.ROOT));
         if (chosen >= 0 && chosen < options.size() && !LETTERS.get(chosen).equals(correctLetter)) {
             reasons.add("a reviewer who solved it chose \"" + options.get(chosen) + "\" instead of the intended "
                     + "answer, so the intended answer may be wrong or the question unclear");
@@ -88,7 +89,7 @@ final class QuestionReviewer {
         Set<String> unrelated = new LinkedHashSet<>();
         if (review.unrelatedOptions() != null) {
             for (String letter : review.unrelatedOptions()) {
-                int index = letter == null ? -1 : LETTERS.indexOf(letter);
+                int index = letter == null ? -1 : LETTERS.indexOf(letter.strip().toUpperCase(Locale.ROOT));
                 if (index >= 0 && index < options.size()) {
                     unrelated.add("\"" + options.get(index) + "\"");
                 }

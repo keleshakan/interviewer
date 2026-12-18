@@ -12,9 +12,11 @@ import static interviewer.inw.llm.JsonSchemas.string;
 
 /**
  * JSON schemas for generating an assessment: one for the multiple-choice questions, one for the coding questions
- * and one for reviewing the multiple-choice questions. LM Studio turns a schema into a grammar, so the model can
- * only produce JSON of that exact shape (including the number of questions). Property order matters: the model
- * writes the fields in order, so it reasons before it answers.
+ * and one for reviewing the multiple-choice questions. The schema makes the model answer with JSON of that shape
+ * (including the number of questions). The API does not enforce length limits, so the MAX_* values below are only
+ * told to the model; the Java checks on the answer enforce them ({@link MultipleChoiceChecks#lengthProblems} and
+ * {@code AssessmentGenerator.codingLengthProblems}, with a 1.5x tolerance). Property order matters: the model writes the
+ * fields in order, so it reasons before it answers.
  */
 final class AssessmentSchema {
 
@@ -41,13 +43,13 @@ final class AssessmentSchema {
     static final List<String> CODE_KINDS = QuestionKinds.names(QuestionKinds.CODE);
     static final List<String> CONCEPT_KINDS = QuestionKinds.names(QuestionKinds.CONCEPT);
 
-    /** Code questions must have a snippet; the grammar won't let the model close the string before this length. */
+    /** Code questions must have a snippet; the schema cannot enforce a length, so Java rejects shorter snippets. */
     static final int MIN_CODE_LENGTH = 40;
 
     /*
-     * Upper bounds in characters for every free-text field, well above what a normal answer needs. A small model
-     * can get stuck repeating itself (once it wrote "12345\n67890\n..." into a test input until the context was
-     * full and the whole assessment was lost); the grammar then makes it close the string and carry on.
+     * Upper bounds in characters for every free-text field, well above what a normal answer needs. A model
+     * can get stuck repeating itself (once it wrote "12345\n67890\n..." into a test input until the output limit
+     * was hit and the whole assessment was lost); the Java checks reject such an answer.
      */
     /** Answer options, title, example input/output, a test input. */
     static final int MAX_SHORT = 400;
@@ -155,6 +157,14 @@ final class AssessmentSchema {
     ));
 
     private AssessmentSchema() {
+    }
+
+    /** The listed topic spelled like the model wrote it in any letter case; other text is returned as it is. */
+    static String canonicalTopic(String topic) {
+        if (topic == null) {
+            return null;
+        }
+        return TOPICS.stream().filter(t -> t.equalsIgnoreCase(topic.strip())).findFirst().orElse(topic);
     }
 
     /** The schema for the multiple-choice questions; a group with no questions is left out. */

@@ -71,9 +71,9 @@ const AssessmentComponent = {
                         <div v-if="genStatus" class="generation-status">
                             <p aria-live="polite" aria-atomic="true"><strong>{{ genStageText }}</strong></p>
                             <p class="generation-meta">Elapsed {{ genElapsed }}<span v-if="genStatus.typicalSeconds"> · usually about {{ genTypical }}</span></p>
-                            <p v-if="genStatus.modelBusy" class="generation-meta">The model is busy grading another assessment.</p>
+                            <p v-if="genStatus.modelBusy" class="generation-meta">Another request is being processed first; this may take a little longer.</p>
                         </div>
-                        <p>The AI is writing 10 multiple-choice and 2 coding questions. On a local model this can take a few minutes.</p>
+                        <p>The AI is writing 10 multiple-choice and 2 coding questions. This usually takes a minute or two.</p>
                         <p v-if="levelMinutes">Once it's ready you'll have {{ levelMinutes.total }} minutes: {{ levelMinutes.mc }} for the multiple-choice
                             questions and {{ levelMinutes.coding }} for each coding question.
                             The clock starts when the questions appear.</p>
@@ -286,7 +286,7 @@ const AssessmentComponent = {
                                     <p v-if="timeUsedText(part.key)" class="time-used">Time used: {{ timeUsedText(part.key) }}</p>
                                     <div v-if="part.state === 'pending'" class="evaluation-pending">
                                         <span class="spinner spinner-sm"></span>
-                                        <p>Grading… this can take a few minutes.</p>
+                                        <p>Grading… this can take a moment.</p>
                                     </div>
                                     <p v-else-if="part.state === 'slow'" class="evaluation-note">
                                         Grading is taking longer than usual. Your grade will be saved when it finishes.

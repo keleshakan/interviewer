@@ -14,9 +14,9 @@ class TimeLimitsTest {
     void aScaleOfOneGivesTheProductionLimits() {
         TimeLimits limits = new TimeLimits(1.0);
 
-        // 40 minutes in total at every level: 10 for multiple choice and 15 for each coding question.
+        // 55 minutes in total at every level: 15 for multiple choice and 20 for each coding question.
         for (Seniority level : Seniority.values()) {
-            assertThat(limits.limits(level)).isEqualTo(minutes(10, 15, 15));
+            assertThat(limits.limits(level)).isEqualTo(minutes(15, 20, 20));
         }
     }
 
@@ -24,8 +24,8 @@ class TimeLimitsTest {
     void aSmallerScaleRoundsToWholeMinutes() {
         TimeLimits limits = new TimeLimits(0.5);
 
-        // 10 -> 5, 15 -> 8 (7.5 rounded).
-        assertThat(limits.limits(Seniority.MID)).isEqualTo(minutes(5, 8, 8));
+        // 15 -> 8 (7.5 rounded), 20 -> 10.
+        assertThat(limits.limits(Seniority.MID)).isEqualTo(minutes(8, 10, 10));
     }
 
     @Test

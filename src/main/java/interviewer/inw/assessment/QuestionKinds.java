@@ -83,7 +83,7 @@ final class QuestionKinds {
     static Kind byName(String name) {
         for (List<Kind> group : List.of(CODE, STORY, CONCEPT)) {
             for (Kind kind : group) {
-                if (kind.name().equals(name)) {
+                if (kind.name().equalsIgnoreCase(name)) {
                     return kind;
                 }
             }

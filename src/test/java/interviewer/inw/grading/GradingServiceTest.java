@@ -88,7 +88,7 @@ class GradingServiceTest {
 
     @Test
     void withoutTheReviewTheTestsAloneGiveTheScore() {
-        llm.failure = new LlmException("LM Studio is not running");
+        llm.failure = new LlmException("Cannot reach the Claude API.");
         String crashesOnNegative = STARTER.replace("return 0;",
                 "if (a < 0) throw new IllegalArgumentException(\"negative: \" + a); return a + b;");
 
@@ -177,7 +177,7 @@ class GradingServiceTest {
         LlmException failure;
 
         FakeLlm() {
-            super("http://localhost:1", "test-model", "");
+            super("claude", "test-model", java.time.Duration.ofSeconds(1));
         }
 
         @Override

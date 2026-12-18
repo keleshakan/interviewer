@@ -2,110 +2,116 @@ package interviewer.inw.llm;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.ResourceAccessException;
-import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.net.http.HttpClient;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Semaphore;
+import java.util.stream.Collectors;
 
-/** Calls an OpenAI-compatible chat completions API (LM Studio by default) with JSON-schema constrained output. */
+/**
+ * Asks Claude through the Claude Code CLI installed on this machine, in headless mode ({@code claude -p}), using the user's own sign-in.
+ * No key is needed. The prompt goes in through standard input and the answer comes back as one JSON object.
+ */
 @Component
 public class LlmClient {
 
     /**
      * One request to the model.
      *
-     * @param schemaName short identifier of the schema, sent to the server
-     * @param schema     JSON schema the answer must match, see {@link JsonSchemas}
+     * @param schemaName  short identifier of the schema, used in logs
+     * @param schema      JSON schema the answer must match, see {@link JsonSchemas}
      */
     public record Prompt(String system, String user, String schemaName, Map<String, Object> schema,
-                         int maxTokens, double temperature) {
+                         int maxTokens) {
+    }
+
+    /** Waits between two attempts; replaced in tests so they do not really wait. */
+    interface Sleeper {
+        void sleep(Duration duration) throws InterruptedException;
     }
 
     private static final Logger log = LoggerFactory.getLogger(LlmClient.class);
 
-    /** LM Studio's error when parallel requests (e.g. from another program) together overflow the context. */
-    private static final String CONTEXT_EXCEEDED = "Context size has been exceeded";
-    private static final int MAX_ATTEMPTS = 2;
+    private static final boolean WINDOWS = File.separatorChar == '\\';
+    private static final String NOT_SIGNED_IN = "Claude is not signed in. Run `claude` once and sign in (/login).";
+    private static final String CUT_OFF = "The model's answer was cut off. Please try again.";
+    private static final String USAGE_LIMIT = "Your Claude usage limit has been reached. Try again after it resets.";
+    private static final int STDERR_LOG_CHARS = 300;
+    private static final int MAX_ATTEMPTS = 3;
+    private static final Duration FIRST_RETRY_DELAY = Duration.ofSeconds(2);
+    private static final Duration VERSION_CHECK_TIMEOUT = Duration.ofSeconds(20);
 
     /**
-     * LM Studio answers several requests in parallel, but they share the model's context (8192 tokens by default):
-     * an assessment being generated while an answer is graded can run out of it, and both fail. So this app sends
-     * one request at a time; the others wait their turn.
+     * Only one CLI process runs at a time and the others wait their turn in order. That keeps the account under its
+     * rate limits and stops a long generation from being starved by grading.
      */
     private final Semaphore oneAtATime = new Semaphore(1, true);
 
-    private static final Duration CHECK_CONNECT_TIMEOUT = Duration.ofSeconds(3);
-    private static final Duration CHECK_READ_TIMEOUT = Duration.ofSeconds(5);
-
-    private final RestClient restClient;
-    /** For {@link #checkAvailable()}: short timeouts, and not limited by {@link #oneAtATime}. */
-    private final RestClient checkClient;
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
-    private final String baseUrl;
+    private final String command;
     private final String model;
+    private final Duration timeout;
+    private final CommandRunner runner;
+    private final Sleeper sleeper;
+    /** An empty directory, so the CLI finds no CLAUDE.md, project settings or agent files of this project. */
+    private volatile Path workDir;
+    private volatile boolean cliChecked;
 
-    public LlmClient(@Value("${llm.base-url}") String baseUrl,
+    @Autowired
+    public LlmClient(@Value("${llm.command:claude}") String command,
                      @Value("${llm.model}") String model,
-                     @Value("${llm.api-key}") String apiKey) {
-        this.baseUrl = baseUrl;
+                     @Value("${llm.read-timeout:PT6M}") Duration readTimeout) {
+        this(command, model, readTimeout, new ProcessCommandRunner(), duration -> Thread.sleep(duration));
+    }
+
+    LlmClient(String command, String model, Duration readTimeout, CommandRunner runner, Sleeper sleeper) {
+        this.command = command;
         this.model = model;
-        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory();
-        // A local 7B model can need several minutes for a full assessment.
-        requestFactory.setReadTimeout(Duration.ofMinutes(10));
-        this.restClient = RestClient.builder()
-                .baseUrl(baseUrl)
-                .requestFactory(requestFactory)
-                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
-                .build();
-        // The availability check must answer within seconds, while a chat request may take minutes.
-        JdkClientHttpRequestFactory checkFactory = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder().connectTimeout(CHECK_CONNECT_TIMEOUT).build());
-        checkFactory.setReadTimeout(CHECK_READ_TIMEOUT);
-        this.checkClient = RestClient.builder()
-                .baseUrl(baseUrl)
-                .requestFactory(checkFactory)
-                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
-                .build();
+        this.timeout = readTimeout;
+        this.runner = runner;
+        this.sleeper = sleeper;
     }
 
     /**
-     * Fails fast with a message the user can act on when LM Studio is not running or the model is not available.
-     * Does not wait for a running chat request: it only lists the models, which the server answers at once.
+     * Fails fast when the claude command is missing. It only runs {@code claude --version}: a check request would
+     * cost quota, and the first real request reports a missing sign-in anyway.
      */
     public void checkAvailable() {
-        String body;
+        if (cliChecked) {
+            return;
+        }
+        CommandRunner.Result result;
         try {
-            body = checkClient.get().uri("/models").retrieve().body(String.class);
-        } catch (RestClientResponseException e) {
-            throw new LlmException("LM Studio answered HTTP " + e.getStatusCode().value() + " to the model check.");
-        } catch (ResourceAccessException e) {
-            throw new LlmException("Cannot reach LM Studio at " + baseUrl + ". Start its local server and load the "
-                    + "model '" + model + "'.");
+            result = runner.run(new CommandRunner.Request(List.of(resolvedCommand(), "--version"), Map.of(), Set.of(),
+                    workDir(), "", VERSION_CHECK_TIMEOUT));
+        } catch (CommandRunner.StartFailedException e) {
+            throw notFound();
+        } catch (IOException e) {
+            throw couldNotRun(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LlmException("Interrupted while checking the claude command.");
         }
-        boolean found;
-        try {
-            JsonNode data = jsonMapper.readTree(body == null ? "" : body).path("data");
-            found = data.valueStream().anyMatch(entry -> model.equals(entry.path("id").asString("")));
-        } catch (JacksonException e) {
-            throw new LlmException("LM Studio answered the model check with an unreadable response.");
+        if (result.timedOut() || result.exitCode() != 0) {
+            throw new LlmException("The claude command did not start properly. Check that Claude Code is installed.");
         }
-        if (!found) {
-            throw new LlmException("LM Studio is running but the model '" + model + "' is not available. Load it "
-                    + "and try again.");
-        }
+        cliChecked = true;
     }
 
     /** Sends the prompt and maps the model's JSON answer to {@code type}. */
@@ -118,93 +124,309 @@ public class LlmClient {
         }
     }
 
+    /** The most output tokens a retry after a cut-off answer may ask for. */
+    public static final int MAX_RETRY_TOKENS = 32000;
+
+    /**
+     * Like {@link #chat}, but when the answer was cut off at the token limit the same request is sent once more with
+     * a limit twice as large (at most {@link #MAX_RETRY_TOKENS}). Only a cut-off is retried; every other failure,
+     * including an interrupt from a cancelled job, passes through at once.
+     */
+    public <T> T chatRetryingCutOff(Prompt prompt, Class<T> type) {
+        try {
+            return chat(prompt, type);
+        } catch (LlmCutOffException e) {
+            int larger = Math.min(MAX_RETRY_TOKENS, prompt.maxTokens() * 2);
+            if (Thread.currentThread().isInterrupted() || larger <= prompt.maxTokens()) {
+                throw e;
+            }
+            log.warn("The answer to '{}' was cut off at {} tokens; trying once more with {}", prompt.schemaName(),
+                    prompt.maxTokens(), larger);
+            return chat(new Prompt(prompt.system(), prompt.user(), prompt.schemaName(), prompt.schema(), larger),
+                    type);
+        }
+    }
+
     /** Sends the prompt and returns the raw JSON text the model produced. */
     public String chatJson(Prompt prompt) {
-        Map<String, Object> request = Map.of(
-                "model", model,
-                "messages", List.of(
-                        Map.of("role", "system", "content", prompt.system()),
-                        Map.of("role", "user", "content", prompt.user())),
-                "temperature", prompt.temperature(),
-                "max_tokens", prompt.maxTokens(),
-                "response_format", Map.of(
-                        "type", "json_schema",
-                        "json_schema", Map.of("name", prompt.schemaName(), "strict", true, "schema", prompt.schema())));
-
-        String responseBody = send(jsonMapper.writeValueAsString(request));
-
-        JsonNode response;
         try {
-            response = jsonMapper.readTree(responseBody);
-        } catch (JacksonException e) {
-            throw new LlmException("The LLM server returned an unreadable response.");
+            oneAtATime.acquire();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LlmException("Interrupted while waiting for Claude.");
         }
-        JsonNode choice = response.path("choices").path(0);
-        String content = choice.path("message").path("content").asString("");
-        if ("length".equals(choice.path("finish_reason").asString(""))) {
-            // Usually the model got stuck repeating itself; the end of the answer shows where.
-            JsonNode usage = response.path("usage");
-            log.warn("The model's answer for '{}' was cut off after {} tokens (prompt: {} tokens). It ends with: {}",
-                    prompt.schemaName(), usage.path("completion_tokens").asString("?"),
-                    usage.path("prompt_tokens").asString("?"), tail(content));
-            throw new LlmException("The model's answer was cut off. Please try again.");
+        Path systemFile = null;
+        try {
+            // Always a file: a Windows command line is limited to about 32,000 characters.
+            systemFile = Files.createTempFile(workDir(), "system-", ".txt");
+            Files.writeString(systemFile, prompt.system(), StandardCharsets.UTF_8);
+            CommandRunner.Request request = new CommandRunner.Request(arguments(prompt, systemFile),
+                    environment(prompt), inheritedCredentials(), workDir(), prompt.user(), timeout);
+            return answer(prompt, execute(request));
+        } catch (IOException e) {
+            throw couldNotRun(e);
+        } finally {
+            if (systemFile != null) {
+                try {
+                    Files.deleteIfExists(systemFile);
+                } catch (IOException ignored) {
+                    // A leftover file in the temporary directory is harmless.
+                }
+            }
+            oneAtATime.release();
         }
+    }
+
+    private List<String> arguments(Prompt prompt, Path systemFile) {
+        List<String> args = new ArrayList<>(List.of(resolvedCommand(), "-p", "--output-format", "json",
+                "--no-session-persistence",
+                // No tools, settings, plugins, MCP servers or slash commands, and nobody to answer permission
+                // prompts: the model only answers.
+                "--tools", "", "--restricted", "--safe-mode", "--setting-sources", "", "--strict-mcp-config",
+                "--disable-slash-commands", "--permission-prompts", "none",
+                "--model", model, "--system-prompt-file", systemFile.toString()));
+        if (prompt.schema() != null) {
+            // The CLI only accepts the schema inline, not as a file.
+            String schema = jsonMapper.writeValueAsString(JsonSchemas.sanitizeForClaude(prompt.schema()));
+            args.addAll(List.of("--json-schema", WINDOWS ? escapeQuotesForWindows(schema) : schema));
+        }
+        return args;
+    }
+
+    private static Map<String, String> environment(Prompt prompt) {
+        Map<String, String> env = new HashMap<>();
+        if (prompt.maxTokens() > 0) {
+            env.put("CLAUDE_CODE_MAX_OUTPUT_TOKENS", String.valueOf(prompt.maxTokens()));
+        }
+        // No extended thinking: it only adds waiting time for these structured answers.
+        env.put("MAX_THINKING_TOKENS", "0");
+        return env;
+    }
+
+    /**
+     * Keys and tokens from the environment are hidden from the CLI. With one set, it would use that credential and
+     * bill it instead of using the user's sign-in.
+     */
+    private static Set<String> inheritedCredentials() {
+        return System.getenv().keySet().stream()
+                .filter(name -> {
+                    String upper = name.toUpperCase(Locale.ROOT);
+                    // Bedrock and Vertex switches would send the request to another provider than the subscription.
+                    return (upper.startsWith("ANTHROPIC_") && (upper.endsWith("_KEY") || upper.endsWith("_TOKEN")))
+                            || upper.equals("CLAUDE_CODE_USE_BEDROCK") || upper.equals("CLAUDE_CODE_USE_VERTEX")
+                            || upper.equals("AWS_BEARER_TOKEN_BEDROCK");
+                })
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * Java does not escape double quotes inside a Windows argument that has no space, so the program would receive
+     * JSON without its quotes. This applies the usual C runtime rule: a quote becomes \\" and backslashes in front
+     * of it are doubled.
+     */
+    static String escapeQuotesForWindows(String text) {
+        StringBuilder out = new StringBuilder();
+        int backslashes = 0;
+        for (char c : text.toCharArray()) {
+            if (c == '\\') {
+                backslashes++;
+                continue;
+            }
+            if (c == '"') {
+                out.append("\\".repeat(backslashes * 2 + 1)).append('"');
+            } else {
+                out.append("\\".repeat(backslashes)).append(c);
+            }
+            backslashes = 0;
+        }
+        return out.append("\\".repeat(backslashes)).toString();
+    }
+
+    private String resolvedCommand() {
+        return resolve(command, System.getenv("PATH"), Path.of(System.getProperty("user.home")));
+    }
+
+    /**
+     * The PATH of a service or IDE window is sometimes out of date. When the command is not on it, the standard
+     * install folder ~/.local/bin is tried.
+     */
+    static String resolve(String command, String searchPath, Path home) {
+        if (command.contains("/") || command.contains("\\")) {
+            return command;
+        }
+        String file = File.separatorChar == '\\' ? command + ".exe" : command;
+        if (searchPath != null) {
+            for (String entry : searchPath.split(File.pathSeparator)) {
+                if (!entry.isBlank() && new File(entry, file).isFile()) {
+                    return command;
+                }
+            }
+        }
+        Path installed = home.resolve(".local").resolve("bin").resolve(file);
+        return Files.isRegularFile(installed) ? installed.toString() : command;
+    }
+
+    /** What one CLI run produced: either the answer object or a failure. */
+    private record Outcome(JsonNode json, LlmException failure, int apiStatus, boolean retryable) {
+    }
+
+    /**
+     * Runs the CLI and retries temporary API problems up to {@link #MAX_ATTEMPTS} times. A timeout is not retried:
+     * a second run would hold the single request slot for twice as long.
+     */
+    private Outcome execute(CommandRunner.Request request) {
+        for (int attempt = 1; ; attempt++) {
+            CommandRunner.Result result;
+            try {
+                result = runner.run(request);
+            } catch (CommandRunner.StartFailedException e) {
+                throw notFound();
+            } catch (IOException e) {
+                throw couldNotRun(e);
+            } catch (InterruptedException e) {
+                // A cancelled generation: the process is already killed; keep the flag so the caller can tell.
+                Thread.currentThread().interrupt();
+                throw new LlmException("The request to the model was interrupted.");
+            }
+            if (result.timedOut()) {
+                throw new LlmException("Claude took too long to answer.");
+            }
+            Outcome outcome = parse(result);
+            if (!outcome.retryable() || attempt == MAX_ATTEMPTS) {
+                return outcome;
+            }
+            Duration delay = FIRST_RETRY_DELAY.multipliedBy(1L << (attempt - 1));
+            log.warn("Claude reported a temporary problem (HTTP {}); trying again in {} s", outcome.apiStatus(),
+                    delay.toSeconds());
+            try {
+                sleeper.sleep(delay);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new LlmException("The request to the model was interrupted.");
+            }
+        }
+    }
+
+    private Outcome parse(CommandRunner.Result result) {
+        JsonNode json = null;
+        if (!result.stdout().isBlank()) {
+            try {
+                json = jsonMapper.readTree(result.stdout());
+            } catch (JacksonException e) {
+                json = null;
+            }
+        }
+        if (json == null || !json.isObject()) {
+            // No JSON at all: the CLI itself failed. Its output is not logged, it could hold private details.
+            // Only the start of stderr is logged: the CLI's own messages, never the prompt.
+            String stderr = result.stderr().strip().replaceAll("\\s+", " ");
+            log.warn("The claude command ended with exit code {} and no readable answer; stderr: {}",
+                    result.exitCode(), stderr.length() > STDERR_LOG_CHARS ? stderr.substring(0, STDERR_LOG_CHARS) : stderr);
+            String hint = (result.stderr() + " " + result.stdout()).toLowerCase(Locale.ROOT);
+            if (isNotSignedIn(hint)) {
+                return failed(NOT_SIGNED_IN, 401, false);
+            }
+            if (isUsageLimit(hint)) {
+                return failed(USAGE_LIMIT, 0, false);
+            }
+            return failed("Claude returned no readable answer. Please try again.", 0, false);
+        }
+        int status = json.path("api_error_status").asInt(0);
+        String text = json.path("result").asString("");
+        boolean error = json.path("is_error").asBoolean(false);
+        String subtype = json.path("subtype").asString("");
+        if (!error && "success".equals(subtype)) {
+            return new Outcome(json, null, status, false);
+        }
+        log.warn("Claude reported an error (subtype: {}, HTTP status: {}, terminal reason: {})", subtype, status,
+                json.path("terminal_reason").asString("?"));
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (status == 401 || status == 403 || isNotSignedIn(lower)) {
+            return failed(NOT_SIGNED_IN, status, false);
+        }
+        // A subscription limit also arrives as 429, but waiting a few seconds will not help.
+        if (isUsageLimit(lower)) {
+            return failed(USAGE_LIMIT, status, false);
+        }
+        if (status == 429) {
+            return failed("Claude is rate limiting requests. Please try again shortly.", status, true);
+        }
+        if (status >= 500) {
+            return failed("Claude is temporarily unavailable.", status, true);
+        }
+        if (lower.contains("output token maximum")) {
+            return failed(CUT_OFF, status, false);
+        }
+        return failed("Claude could not answer this request. Please try again.", status, false);
+    }
+
+    /** Clear phrases only; a bare "401" can appear in unrelated text. */
+    private static boolean isNotSignedIn(String lower) {
+        return lower.contains("/login") || lower.contains("not logged in") || lower.contains("invalid api key")
+                || lower.contains("authentication_error") || lower.contains("failed to authenticate");
+    }
+
+    private static boolean isUsageLimit(String lower) {
+        return lower.contains("usage limit") || lower.contains("limit reached") || lower.contains("resets");
+    }
+
+    private static Outcome failed(String message, int status, boolean retryable) {
+        LlmException failure = message.equals(CUT_OFF) ? new LlmCutOffException(message) : new LlmException(message);
+        return new Outcome(null, failure, status, retryable);
+    }
+
+    private String answer(Prompt prompt, Outcome outcome) {
+        if (outcome.failure() != null) {
+            throw outcome.failure();
+        }
+        JsonNode json = outcome.json();
+        String stopReason = json.path("stop_reason").asString("");
+        JsonNode usage = json.path("usage");
+        log.info("Claude answered '{}' using {} input and {} output tokens in {} ms (stop reason: {})",
+                prompt.schemaName(), usage.path("input_tokens").asString("?"),
+                usage.path("output_tokens").asString("?"), json.path("duration_ms").asString("?"), stopReason);
+        if ("max_tokens".equals(stopReason)) {
+            throw new LlmCutOffException(CUT_OFF);
+        }
+        if ("refusal".equals(stopReason)) {
+            throw new LlmException("Claude declined this request.");
+        }
+        JsonNode structured = json.path("structured_output");
+        String content = structured.isObject() || structured.isArray()
+                ? jsonMapper.writeValueAsString(structured)
+                : json.path("result").asString("");
         if (content.isBlank()) {
             throw new LlmException("The model returned an empty answer. Please try again.");
         }
         return content;
     }
 
-    /** Posts the request once no other request of this app is running (see {@link #oneAtATime}). */
-    private String send(String requestJson) {
-        try {
-            oneAtATime.acquire();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new LlmException("Interrupted while waiting for the LLM server.");
-        }
-        try {
-            for (int attempt = 1; ; attempt++) {
-                try {
-                    return restClient.post()
-                            .uri("/chat/completions")
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(requestJson)
-                            .retrieve()
-                            .body(String.class);
-                } catch (RestClientResponseException e) {
-                    String body = e.getResponseBodyAsString();
-                    if (!body.contains(CONTEXT_EXCEEDED)) {
-                        throw new LlmException("The LLM server returned HTTP " + e.getStatusCode().value() + ": "
-                                + abbreviate(body));
+    private static LlmException couldNotRun(IOException e) {
+        return new LlmException("Could not run Claude: " + e.getClass().getSimpleName());
+    }
+
+    private static LlmException notFound() {
+        return new LlmException("The claude command was not found. Install Claude Code or set llm.command.");
+    }
+
+    /** Created on first use; the folder is removed when the JVM exits. */
+    private Path workDir() {
+        Path dir = workDir;
+        if (dir == null || !Files.isDirectory(dir)) {
+            synchronized (this) {
+                // Temp cleaners may delete the folder while the app runs; make it again.
+                if (workDir == null || !Files.isDirectory(workDir)) {
+                    try {
+                        Path created = Files.createTempDirectory("interviewer-claude-");
+                        created.toFile().deleteOnExit();
+                        workDir = created;
+                    } catch (IOException e) {
+                        throw new LlmException("Could not create a temporary folder for Claude.");
                     }
-                    if (attempt == MAX_ATTEMPTS) {
-                        throw new LlmException("The model ran out of context. Please try again. If it keeps "
-                                + "happening, raise the model's context length in LM Studio (16384 or more).");
-                    }
-                    // Another program used the model at the same time and LM Studio stopped both requests,
-                    // so the context is free again now.
-                    log.warn("LM Studio ran out of context because another program used the model at the same "
-                            + "time; trying again");
                 }
+                dir = workDir;
             }
-        } catch (ResourceAccessException e) {
-            if (Thread.currentThread().isInterrupted()) {
-                // A cancelled generation: the flag stays set (Spring restores it), so the caller can tell.
-                throw new LlmException("The request to the model was interrupted.");
-            }
-            throw new LlmException("Cannot reach the LLM server at " + baseUrl
-                    + ". Start the LM Studio server and load the model '" + model + "'.");
-        } finally {
-            oneAtATime.release();
         }
-    }
-
-    private static String abbreviate(String text) {
-        return text.length() > 300 ? text.substring(0, 300) + "..." : text;
-    }
-
-    private static String tail(String text) {
-        return text.length() > 200 ? "..." + text.substring(text.length() - 200) : text;
+        return dir;
     }
 }

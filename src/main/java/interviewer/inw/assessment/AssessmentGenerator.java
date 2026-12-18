@@ -24,7 +24,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * Generates assessments with the LLM (LM Studio by default): the multiple-choice questions and the coding questions
+ * Generates assessments with the LLM (Claude): the multiple-choice questions and the coding questions
  * in separate calls, with checks and rewrites of the multiple-choice questions in between.
  */
 @Service
@@ -40,12 +40,21 @@ public class AssessmentGenerator {
     static final int MIN_TESTS = 3;
 
     /**
-     * The most tokens the model may write in one call. The multiple-choice questions are about 3,500-4,500 tokens and
-     * the two coding questions about 1,500-2,500; the limit leaves room for that but stops a model that is stuck
-     * repeating itself after a few minutes. Prompt plus limit must fit the context length set in LM Studio (8192 or
-     * more).
+     * Output budget per multiple-choice question and per call. A senior question (three story paragraphs or a code
+     * snippet, explanation, four options) is 600-1,200 tokens, so ten questions are 6,000-12,000 tokens; 1,500 each
+     * plus the overhead covers that with margin. A call that is still cut off is retried once with twice the limit
+     * (see {@link LlmClient#chatRetryingCutOff}). The limit also stops a model stuck repeating itself.
      */
-    static final int MAX_ANSWER_TOKENS = 6000;
+    static final int TOKENS_PER_QUESTION = 1500;
+    static final int TOKENS_OVERHEAD = 1000;
+
+    /** Two coding questions with statement, examples, starter code, reference solution, harness and tests: 2,500-4,500. */
+    static final int MAX_CODING_TOKENS = 10000;
+
+    /** The output limit for a multiple-choice call that writes this many questions. */
+    static int multipleChoiceTokens(int questions) {
+        return TOKENS_OVERHEAD + TOKENS_PER_QUESTION * questions;
+    }
 
     /** At most this many multiple-choice questions are rewritten, so a bad review cannot double the waiting time. */
     static final int MAX_REWRITES = 4;
@@ -60,7 +69,7 @@ public class AssessmentGenerator {
 
     /**
      * @param reviewEnabled let the model solve the questions blind and rewrite the ones it flags (about one more
-     *                      minute on a local model); the rule checks of {@link MultipleChoiceChecks} always run
+     *                      minute); the rule checks of {@link MultipleChoiceChecks} always run
      */
     public AssessmentGenerator(LlmClient llmClient, CodeRunner codeRunner,
                                @Value("${assessment.review.enabled:true}") boolean reviewEnabled) {
@@ -97,13 +106,13 @@ public class AssessmentGenerator {
         log.debug("Question plan:\n{}", plan.describe());
 
         progress.stage(GenerationStage.WRITING_QUESTIONS);
-        // Low temperature: factual accuracy matters more than variety here (the plan provides the variety).
-        LlmMultipleChoiceSet output = llmClient.chat(new LlmClient.Prompt(SYSTEM_PROMPT,
+        LlmMultipleChoiceSet output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
                 multipleChoicePrompt(seniority, AssessmentSchema.STORY_QUESTIONS, AssessmentSchema.CODE_QUESTIONS,
                         AssessmentSchema.CONCEPT_QUESTIONS, plan.describeMultipleChoice(), ""),
                 "multiple_choice", AssessmentSchema.multipleChoice(AssessmentSchema.STORY_QUESTIONS,
                         AssessmentSchema.CODE_QUESTIONS, AssessmentSchema.CONCEPT_QUESTIONS),
-                MAX_ANSWER_TOKENS, 0.3), LlmMultipleChoiceSet.class);
+                multipleChoiceTokens(AssessmentSchema.STORY_QUESTIONS + AssessmentSchema.CODE_QUESTIONS
+                        + AssessmentSchema.CONCEPT_QUESTIONS)), LlmMultipleChoiceSet.class);
         // The schema should already guarantee this; checked anyway in case the server ignores response_format.
         if (!hasSize(output.storyQuestions(), AssessmentSchema.STORY_QUESTIONS)
                 || !hasSize(output.codeQuestions(), AssessmentSchema.CODE_QUESTIONS)
@@ -274,10 +283,10 @@ public class AssessmentGenerator {
                 indexes(byGroup.get(Group.CODE)), indexes(byGroup.get(Group.CONCEPT)));
         LlmMultipleChoiceSet output;
         try {
-            output = llmClient.chat(new LlmClient.Prompt(SYSTEM_PROMPT,
+            output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
                     multipleChoicePrompt(seniority, stories, code, concepts, planText, problems.toString()),
                     "multiple_choice", AssessmentSchema.multipleChoice(stories, code, concepts),
-                    MAX_ANSWER_TOKENS, 0.3), LlmMultipleChoiceSet.class);
+                    multipleChoiceTokens(stories + code + concepts)), LlmMultipleChoiceSet.class);
         } catch (GenerationCancelledException e) {
             throw e;
         } catch (RuntimeException e) {
@@ -321,12 +330,21 @@ public class AssessmentGenerator {
     private List<GeneratedAssessment.CodingQuestion> writeCoding(Seniority seniority, QuestionPlan plan,
                                                                  GenerationProgress progress) {
         progress.stage(GenerationStage.WRITING_CODING);
-        LlmCodingSet output = llmClient.chat(new LlmClient.Prompt(SYSTEM_PROMPT, codingPrompt(seniority, plan),
-                "coding", AssessmentSchema.coding(AssessmentSchema.CODING_QUESTIONS), MAX_ANSWER_TOKENS, 0.3),
+        LlmCodingSet output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
+                codingPrompt(seniority, plan), "coding", AssessmentSchema.coding(AssessmentSchema.CODING_QUESTIONS),
+                MAX_CODING_TOKENS),
                 LlmCodingSet.class);
         if (!hasSize(output.codingQuestions(), AssessmentSchema.CODING_QUESTIONS)
                 || output.codingQuestions().stream().anyMatch(q -> q == null)) {
             throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
+        }
+        // Coding questions are not rewritten: one that breaks the length limits fails the assessment.
+        for (LlmCodingQuestion q : output.codingQuestions()) {
+            List<String> tooLong = codingLengthProblems(q);
+            if (!tooLong.isEmpty()) {
+                log.warn("A coding question breaks the length limits: {}", String.join("; ", tooLong));
+                throw new AssessmentGenerationException("The model returned a malformed question. Please try again.");
+            }
         }
         progress.stage(GenerationStage.TESTING_CODING);
         List<GeneratedAssessment.CodingQuestion> coding = new ArrayList<>();
@@ -334,6 +352,37 @@ public class AssessmentGenerator {
             coding.add(toCodingQuestion(output.codingQuestions().get(i), plan.codingQuestions().get(i).difficulty()));
         }
         return List.copyOf(coding);
+    }
+
+    /** The fields of a coding question longer than {@link AssessmentSchema} allows (with the tolerance). */
+    static List<String> codingLengthProblems(LlmCodingQuestion q) {
+        List<String> problems = new ArrayList<>();
+        MultipleChoiceChecks.checkLength(problems, "the title", q.title(), AssessmentSchema.MAX_SHORT);
+        MultipleChoiceChecks.checkLength(problems, "the description", q.description(), AssessmentSchema.MAX_TEXT);
+        MultipleChoiceChecks.checkLength(problems, "the constraints", q.constraints(), AssessmentSchema.MAX_TEXT);
+        MultipleChoiceChecks.checkLength(problems, "the starter code", q.starterCode(), AssessmentSchema.MAX_CODE);
+        MultipleChoiceChecks.checkLength(problems, "the reference solution", q.referenceSolution(),
+                AssessmentSchema.MAX_CODE);
+        MultipleChoiceChecks.checkLength(problems, "the harness", q.harness(), AssessmentSchema.MAX_CODE);
+        if (q.parameterNames() != null) {
+            q.parameterNames().forEach(n -> MultipleChoiceChecks.checkLength(problems, "a parameter name", n,
+                    AssessmentSchema.MAX_SHORT));
+        }
+        if (q.examples() != null) {
+            for (LlmExample e : q.examples()) {
+                if (e != null) {
+                    MultipleChoiceChecks.checkLength(problems, "an example input", e.input(),
+                            AssessmentSchema.MAX_SHORT);
+                    MultipleChoiceChecks.checkLength(problems, "an example output", e.output(),
+                            AssessmentSchema.MAX_SHORT);
+                }
+            }
+        }
+        if (q.testInputs() != null) {
+            q.testInputs().forEach(t -> MultipleChoiceChecks.checkLength(problems, "a test input", t,
+                    AssessmentSchema.MAX_SHORT));
+        }
+        return problems;
     }
 
     /**
@@ -668,8 +717,8 @@ public class AssessmentGenerator {
             List<LlmWrongAnswer> wrongAnswers
     ) {
         LlmMultipleChoice toMultipleChoice() {
-            return new LlmMultipleChoice(topic, kind, LlmStory.text(scenario), cleanCode(code), question,
-                    correctAnswer, wrongAnswers, explanation);
+            return new LlmMultipleChoice(AssessmentSchema.canonicalTopic(topic), kind, LlmStory.text(scenario),
+                    cleanCode(code), question, correctAnswer, wrongAnswers, explanation);
         }
     }
 
@@ -685,8 +734,8 @@ public class AssessmentGenerator {
             List<LlmWrongAnswer> wrongAnswers
     ) {
         LlmMultipleChoice toMultipleChoice() {
-            return new LlmMultipleChoice(topic, kind, null, cleanCode(code), question, correctAnswer,
-                    wrongAnswers, explanation);
+            return new LlmMultipleChoice(AssessmentSchema.canonicalTopic(topic), kind, null, cleanCode(code),
+                    question, correctAnswer, wrongAnswers, explanation);
         }
     }
 
@@ -701,8 +750,8 @@ public class AssessmentGenerator {
             List<LlmWrongAnswer> wrongAnswers
     ) {
         LlmMultipleChoice toMultipleChoice() {
-            return new LlmMultipleChoice(topic, kind, null, null, question, correctAnswer, wrongAnswers,
-                    explanation);
+            return new LlmMultipleChoice(AssessmentSchema.canonicalTopic(topic), kind, null, null, question,
+                    correctAnswer, wrongAnswers, explanation);
         }
     }
 

@@ -9,7 +9,7 @@ import java.util.stream.Collectors;
 
 public enum Seniority {
     JUNIOR("junior", "Junior", "0-2 years of experience. Focus on fundamentals, basic data structures and simple algorithms.",
-            10, 15,
+            15, 20,
             """
             - Story questions: fundamentals applied to a small, concrete situation at work: choosing the right
               collection, basic exception handling, simple SQL and HTTP requests.
@@ -22,7 +22,7 @@ public enum Seniority {
               technique; constraints up to 10^4, so a clear O(n) or O(n log n) solution is enough.
             """),
     MID("mid", "Mid-Level", "2-5 years of experience. Focus on problem solving, clean code and REST APIs.",
-            10, 15,
+            15, 20,
             """
             - Story questions: apply knowledge to a realistic production situation, such as SQL query and index
               behaviour, REST API design, a code smell or basic thread safety. Story: 3-4 sentences per paragraph,
@@ -36,7 +36,7 @@ public enum Seniority {
               structure or a standard technique; constraints up to 10^5, so an O(n^2) solution is too slow.
             """),
     SENIOR("senior", "Senior", "5+ years of experience. Focus on complex algorithms, system design, concurrency and optimization.",
-            10, 15,
+            15, 20,
             """
             - Multiple choice: hard questions that challenge a developer with 5+ years of experience. Use topics such as
               subtle concurrency bugs (visibility, race conditions, deadlocks, CompletableFuture and thread pool pitfalls),

@@ -87,6 +87,16 @@ class MultipleChoiceChecksTest {
         assertThat(MultipleChoiceChecks.problems(withCode, true)).isEmpty();
     }
 
+    @Test
+    void aFieldFarOverTheSchemaLimitIsAProblemButSmallOvershootIsTolerated() {
+        int max = AssessmentSchema.MAX_SHORT;
+        assertThat(MultipleChoiceChecks.lengthProblems(question("x".repeat(max + max / 4), "7", "8", "9"))).isEmpty();
+        assertThat(MultipleChoiceChecks.problems(question("x".repeat(max * 2), "7", "8", "9"), false))
+                .anyMatch(p -> p.contains("the correct answer is far too long"));
+        assertThat(MultipleChoiceChecks.problems(question("10", "7", "y".repeat(10_000), "9"), false))
+                .anyMatch(p -> p.contains("a wrong answer is far too long"));
+    }
+
     private static LlmMultipleChoice question(String correct, String... wrong) {
         return new LlmMultipleChoice("Topic", "predict the output", null, null, "What does it print?", correct, wrong(wrong), "Because.");
     }

@@ -41,3 +41,8 @@ secrets.yaml
 
 ### Embedded H2 database (temporary) ###
 data/
+
+### Local secrets (API keys) ###
+.env
+application-local.yaml
+*.key

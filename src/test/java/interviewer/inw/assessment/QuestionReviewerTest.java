@@ -71,7 +71,6 @@ class QuestionReviewerTest {
         assertThat(prompt).contains("Question 2\n").contains("Question: Q2?").doesNotContain("thinks")
                 .doesNotContain("Because");
         assertThat(llm.prompts.getFirst().schemaName()).isEqualTo("review");
-        assertThat(llm.prompts.getFirst().temperature()).isZero();
     }
 
     @Test
@@ -110,7 +109,7 @@ class QuestionReviewerTest {
         private final Function<Prompt, Object> answer;
 
         FakeLlm(Function<Prompt, Object> answer) {
-            super("http://localhost:1", "test-model", "");
+            super("claude", "test-model", java.time.Duration.ofSeconds(1));
             this.answer = answer;
         }
 

@@ -10,22 +10,22 @@ Interviewer is an AI-powered assessment platform for Java developers. A signed-i
 coding questions. The three parts are timed separately and taken in order. Multiple-choice answers are scored
 immediately on submit; the coding answers (compiled and run against hidden tests, then reviewed by the model) are
 graded in the background while the page polls. Results are stored per user and summarised by topic on the "Learn from Mistakes" page. All AI work runs on a
-local model through LM Studio, so no data leaves the machine.
+Claude through the local Claude Code CLI (`claude -p`, signed in as the user, no API key). Prompts and answers (including candidates' code) are still sent to Anthropic and count against the user's Claude account.
 
 ## 2. Tech stack and runtime pieces
 
 | Piece | Technology | Notes |
 |---|---|---|
-| Backend | Java 21, Spring Boot 4.2 (web, security, data JPA, validation), Gradle (`build.gradle`) | One process, default port 8080. Must run on a **JDK** (not a JRE): `CodeRunner` compiles Java. |
+| Backend | Java 21, Spring Boot 4.2 (web, security, data JPA, validation), Gradle (`build.gradle`) | One process, port 8090 (`server.port` in application.yaml). Must run on a **JDK** (not a JRE): `CodeRunner` compiles Java. |
 | Database (production) | PostgreSQL, `jdbc:postgresql://localhost:5432/postgres` | Configured in `application.yaml`. |
 | Database (temporary) | Embedded H2, file `./data/interviewer`, PostgreSQL mode | `h2` profile, `application-h2.yaml`; active by default right now. `data/` is git-ignored. |
-| LLM | LM Studio, model `qwen2.5-coder-7b-instruct`, OpenAI-compatible API at `llm.base-url` (`http://localhost:1235/v1`) | Called only through `LlmClient`. |
+| LLM | Claude Code CLI in headless mode (`llm.command`, default `claude`, env `LLM_COMMAND`), model `claude-sonnet-5-5` (env `LLM_MODEL`), the user's own `claude` sign-in, no API key | Called only through `LlmClient`, which starts the process via `CommandRunner` / `ProcessCommandRunner`. Usage counts against the user's Claude subscription limit. |
 | Frontend | Vue 3 + Vue Router 4 from unpkg CDN, no build step | Static files in `src/main/resources/static/`, served by Spring Boot. |
 
 ```
 Browser (Vue SPA) --HTTP JSON + JSESSIONID cookie--> Spring Boot app --JPA--> PostgreSQL / H2
                                                          |
-                                                         +--HTTP /chat/completions--> LM Studio (local model)
+                                                         +--child process `claude -p`--> Claude Code CLI --HTTPS--> Anthropic (Claude)
                                                          +--child JVMs--> candidate / reference Java code
 ```
 
@@ -68,8 +68,8 @@ section 12).
 1. `SeniorityComponent` shows the levels and their time limits (`GET /api/assessment/time-limits`) and routes to
    `/interview/assessment?level=...`.
 2. `AssessmentComponent` starts a job with `POST /api/assessment/generation?level=...`. The server first checks
-   LM Studio (`LlmClient.checkAvailable`: `GET {base}/models`, 3 s connect / 5 s read, outside the LLM semaphore;
-   502 when unreachable, the model is missing or the answer is unreadable), then queues the job on `GenerationJobs`'
+   the Claude CLI (`LlmClient.checkAvailable`: runs `claude --version` only, no model call, remembered after success;
+   502 when the command is missing or does not start), then queues the job on `GenerationJobs`'
    single thread (202; 200 when the session's job of the same level is resumed; 409 with `level` when a QUEUED or
    RUNNING job of another level exists; 503 when 1 running + 4 waiting). The page polls
    `GET /api/assessment/generation` every 2 s (`GenerationStatus`: status, stages, current stage label, seconds since
@@ -86,7 +86,7 @@ section 12).
    - `QuestionPlan.random` picks a distinct topic per question (from `AssessmentSchema.TOPICS`), question kinds,
      code themes (`CodeThemes.forLevel`), story setting/role/opening, and the coding questions' difficulty and two different
      algorithm patterns (`CodingPatterns`).
-   - Call 1 (`AssessmentSchema.multipleChoice(3, 3, 4)`, max 6000 tokens, temperature 0.3): 3 story, 3 code and
+   - Call 1 (`AssessmentSchema.multipleChoice(3, 3, 4)`, max 6000 tokens): 3 story, 3 code and
      4 concept questions (30% narrative, 70% direct). Each question's fields come in this order: `question`, `answerFormat` (what all four
      answers are), `explanation` (the answer worked out first), `correctAnswer`, then 3 `wrongAnswers` as
      `{mistake, answer}`: each wrong answer is a near miss built from a concrete misconception, so it is about the
@@ -154,7 +154,7 @@ Rules, all enforced on the server in `AssessmentController`:
 - **Timing in responses**: `TimingView {section, deadline (epoch ms), serverNow (epoch ms), limits}`. The browser
   computes `clockOffset = serverNow - Date.now()` so a wrong local clock does not change the countdown, ticks every
   second, catches up on `visibilitychange`, and calls advance/submit automatically when time is up.
-- **Limits**: every level has 10 min multiple choice and 15 min for each coding question (40 min in total), set
+- **Limits**: every level has 15 min multiple choice and 20 min for each coding question (55 min in total), set
   in `Seniority`.
 - **`assessment.time-scale`**: `TimeLimits` multiplies the limits in `Seniority` by this factor and rounds to
   whole minutes (minimum 1). It is 1.0; lower it only to keep test runs short. The LLM prompt still sizes the coding
@@ -208,7 +208,7 @@ CSRF is disabled for `/api/**`.
 | GET | `/api/auth/user` | Current user `{authenticated, username}`. Not used by the frontend today. | Public |
 | POST | `/api/auth/logout` | Invalidate the session. | Public |
 | GET | `/api/assessment/time-limits` | Effective limits per level in seconds, `{junior: {multipleChoice, coding, secondCoding}, ...}`. | Signed in |
-| POST | `/api/assessment/generation?level={junior\|mid\|senior}` | Start (202) or resume (200) preparing an assessment; returns `GenerationStatus`. 400 unknown level, 409 `{message, level}` another level in progress, 502 LM Studio unreachable or model missing, 503 queue full. | Signed in |
+| POST | `/api/assessment/generation?level={junior\|mid\|senior}` | Start (202) or resume (200) preparing an assessment; returns `GenerationStatus`. 400 unknown level, 409 `{message, level}` another level in progress, 502 Claude CLI missing, 503 queue full. | Signed in |
 | GET | `/api/assessment/generation` | `GenerationStatus` of the session's job. 404 none. | Signed in |
 | DELETE | `/api/assessment/generation` | Cancel the session's job and forget it. 204; 404 none. | Signed in |
 | POST | `/api/assessment/start` | Hand out the prepared assessment and start the `mc` section (`AssessmentView`). 404 no job; 409 not ready, failed or cancelled. | Signed in |
@@ -280,7 +280,7 @@ points of a submitted assessment (held in memory until grading ends).
   sent at all: reference solutions, hidden test inputs and outputs, compiler details that may
   quote hidden inputs (only the model sees those). `AssessmentView`, `CodingQuestionView`,
   `EvaluationView` and `LearningOverview` are the filtered shapes. Candidate code runs with an empty environment so
-  it cannot read secrets such as `LLM_API_KEY`.
+  it cannot read secrets such as `ANTHROPIC_API_KEY`.
 - **Untrusted code** (candidate code, the model's reference solution and harness) is screened by
   `SourceGuard.violation` before it is compiled: processes, `System.exit`/`halt`, network, files (including a file
   name passed to `PrintWriter`/`PrintStream`/`Formatter`), reflection and code loading (also `forName`,
@@ -290,10 +290,18 @@ points of a submitted assessment (held in memory until grading ends).
   `java.lang.reflect.Array`. The guard is defence in depth, not isolation; only `DockerSandbox` isolates.
 - **Server is the source of truth** for anything that affects scoring: which section is open, time limits,
   deadlines, lateness, time used, scores. The browser only displays and auto-triggers.
-- **LLM constraints.** Only `LlmClient` calls the model. One request at a time (fair semaphore; LM Studio shares one
-  context across parallel requests). 10-minute read timeout. Every call uses a strict JSON schema
-  (`response_format: json_schema`) and the result is validated again in Java. One automatic retry when LM Studio
-  reports "context size exceeded". Prompts treat candidate answers as data (system prompt says to ignore
+- **LLM constraints.** Only `LlmClient` calls the model, always by starting `claude -p` (see the 2026-12-18 CLI
+  decision). One process at a time (fair `Semaphore(1)`: the account's rate limits, predictable usage, and grading
+  cannot starve generation). `llm.read-timeout` (default `PT6M`) kills the process and its children. The user prompt
+  goes in through stdin; the system prompt through `--system-prompt-file` (temp file: the Windows command line is
+  limited); the schema through `--json-schema` as inline JSON (`JsonSchemas.sanitizeForClaude`; on Windows quotes are
+  escaped by `escapeQuotesForWindows`); the answer is `structured_output` of the JSON result (fallback `result`) and
+  is validated again in Java (length limits are only description text). `CLAUDE_CODE_MAX_OUTPUT_TOKENS` carries
+  `Prompt.maxTokens`; `MAX_THINKING_TOKENS=0` turns thinking off. `ANTHROPIC_*_KEY`/`_TOKEN` variables are removed
+  from the process environment so the sign-in is used. The CLI runs with no tools, settings, MCP or slash commands,
+  in an empty temp folder. Retries: none for a timeout; 429 and 5xx up to 3 attempts (2 s, 4 s); a subscription usage
+  limit is not retried. Prompts are never
+  logged. Prompts treat candidate answers as data (system prompt says to ignore
   instructions inside them) and truncate long answers.
 - **Time** comes from the injected `java.time.Clock` in `AssessmentController`, so tests can move it (see
   `AssessmentControllerTest`). Exceptions exist (section 12).
@@ -309,9 +317,9 @@ points of a submitted assessment (held in memory until grading ends).
 | `spring.datasource.*`, `spring.jpa.properties.hibernate.dialect` | `application-h2.yaml` | H2 file DB `./data/interviewer`, `MODE=PostgreSQL`, H2 dialect | **Temporary**, with `runtimeOnly 'com.h2database:h2'` in `build.gradle`. |
 | `spring.jpa.hibernate.ddl-auto` | `application.yaml` | `update` | Schema managed by Hibernate. |
 | `assessment.time-scale` | `application.yaml` | `1.0` | Same as the code default. Lower it only for short test runs. Must be > 0. |
-| `llm.base-url` | `application.yaml` | `http://localhost:1235/v1` | LM Studio server. |
-| `llm.model` | `application.yaml` | `qwen2.5-coder-7b-instruct` | Context length in LM Studio must be 8192 or more. |
-| `llm.api-key` | `application.yaml` | from env `LLM_API_KEY`, with a default | Sent as a Bearer token. |
+| `llm.command` | `application.yaml` | env `LLM_COMMAND`, default `claude` | The Claude Code CLI. When not on the PATH, `~/.local/bin` is tried; a value with a slash is used as is. |
+| `llm.model` | `application.yaml` | env `LLM_MODEL`, default `claude-sonnet-5-5` | Passed as `--model`. |
+| `llm.read-timeout` | `application.yaml` | `PT6M` | One CLI run before the process is killed; see Known issues. |
 | `code-runner.docker.enabled` | `application.yaml` | `false` | Run code in throw-away containers. Docker is checked (daemon and image) at first use and every 5 minutes; if it does not answer, the local sandbox is used (one WARN per change). `CodeRunner` logs the sandbox at startup. |
 | `code-runner.docker.image` | `application.yaml` | `eclipse-temurin:21-jre` | Pull it beforehand: runs use `--pull never`. |
 | `code-runner.docker.memory`, `pids-limit` | `application.yaml` | `256m`, `64` | Container limits (`--memory`, `--memory-swap`, `--pids-limit`). |
@@ -338,8 +346,16 @@ poll timeout 15 min.
   lost.
 - Generation jobs live in memory: a restart loses them (polling then gets 404). One generation runs at a time for
   the whole app and shares the single LLM slot with grading. Leaving the page does not cancel a running job; it
-  finishes and expires 30 minutes later. Whether LM Studio stops generating when a cancel closes the connection is
-  still to be checked by hand.
+  finishes and expires 30 minutes later. A cancel kills the CLI process and its children; whether Anthropic
+  stops counting the request then is not verified.
+- `AssessmentSchema.MAX_*` length limits reach Claude only as description text (`--json-schema` has no length bounds). Java enforces them with a 1.5x
+  tolerance (`MultipleChoiceChecks.lengthProblems`, `AssessmentGenerator.codingLengthProblems`).
+- `llm.read-timeout` is `PT6M`; a timeout is not retried (a retry would hold the single LLM slot for 12 minutes) and is
+  reported as "Claude took too long to answer." Verify real durations on the first live run.
+- CLI risks: `--system-prompt-file` is not in `claude --help` (works in the reference app `imece`, may change); flags
+  depend on the installed CLI version; about 2 s cold start and the system prompt cost on every call; whether
+  `MAX_THINKING_TOKENS=0` really turns thinking off on the heavy prompts is not verified; a `.cmd` wrapper of the CLI
+  on Windows would break the inline schema (quotes, `%`, `&`); user-level files of the CLI may still be read.
 - Database credentials are committed in `application.yaml`.
 - Vue and Vue Router load from unpkg by major version only (`vue@3`, `vue-router@4`), without pinning or integrity
   hashes, and need internet access.
@@ -389,7 +405,7 @@ the code when this document was created; where the code does not say why, this i
   is 1.0, so these are the limits that apply. The coding prompt asks for a problem for about 15 minutes.
 - Reason: the user asked for these limits (30 minutes in total).
 
-**2026-12-11: A local LLM through LM Studio with structured JSON output.**
+**2026-12-11: A local LLM through LM Studio with structured JSON output.** (Replaced on 2026-12-18, see the last entry.)
 - Decision: `qwen2.5-coder-7b-instruct` in LM Studio via its OpenAI-compatible API; every call sends a strict JSON
   schema; one request at a time; results re-validated in Java; scores computed by formulas, not by the model.
 - Reason: no data leaves the machine (README). One request at a time because parallel requests share the model's
@@ -570,7 +586,7 @@ the code when this document was created; where the code does not say why, this i
 
 **2026-12-15: Assessments are prepared by a background job; the clock starts at `start`.**
 - Decision: `GenerationJobs` runs one generation at a time on a dedicated daemon thread (queue of 4); the session
-  stores only the job id. `POST /api/assessment/generation` checks LM Studio first and fails fast with 502, then
+  stores only the job id. `POST /api/assessment/generation` checks the LLM first (since 2026-12-18: that the claude command starts) and fails fast with 502, then
   queues; the page polls every 2 s and calls `POST /api/assessment/start` on `DONE`, which puts the assessment in
   the session and starts the clock. Cancel is cooperative (stage callback) plus a thread interrupt. The synchronous
   `POST /api/assessment?level=` was removed. At the user's request the page stays simple: status line, elapsed
@@ -624,3 +640,33 @@ the code when this document was created; where the code does not say why, this i
 - **Unused code**: `Section.next()` and `GET /api/auth/user` are not used.
 - **Manual login** in `AuthController` bypasses Spring Security's session-fixation protection (the session id is
   not changed at login); CSRF is off for `/api/**` while auth is cookie-based. Worth a security review.
+
+**2026-12-18: Claude (Anthropic Messages API) replaces the local LM Studio model.**
+- Decision: `LlmClient` calls `POST {llm.base-url}/v1/messages` with Spring `RestClient`; headers `x-api-key` (from env
+  `ANTHROPIC_API_KEY`, no default, never in a file) and `anthropic-version: 2026-10-21`; model `claude-sonnet-5-5`
+  (env `LLM_MODEL` overrides). Structured output uses the native `output_config.format` (`json_schema`); forcing a
+  tool with `tool_choice` is not available on this model. `thinking: {type: between_tools}`; `temperature` is not
+  sent (rejected), so `Prompt.temperature` is ignored. Schemas pass through `JsonSchemas.sanitizeForClaude`
+  (unsupported keywords removed, bounds written into the description, `additionalProperties: false`). HTTP
+  429/500/502/503/529 are retried up to 3 attempts (`retry-after`, else 2 s, 4 s; at most 60 s). The
+  `Semaphore(1)` stays, now for rate limits and predictable cost. `checkAvailable()` only checks that a key is set.
+  `llm.read-timeout` is `PT6M` (a timeout is retried once). 401/403, 429 and 5xx become `LlmException`s with a user-safe message (502 to the page).
+- Reason: the user wants Claude: better question and grading quality, no local hardware or context limit.
+- Consequences: prompts, candidates' code answers and the model's answers now leave the machine for Anthropic (README
+  updated); every generation and grading costs money; the app needs internet and a key.
+- Alternatives rejected: Anthropic Java SDK (extra dependency; `RestClient` already in use and tested); forcing a tool
+  call for structured output (not available on this model); a connectivity check call in `checkAvailable` (costs
+  money, and the first real call reports a bad key); parallel requests (rate limits, cost).
+- Follow-up the same day: Java `MAX_*` length checks added, `temperature` removed from `Prompt`, timeout retry added.
+- Open: first live run to measure duration, token use (thinking counts toward `max_tokens`) and cost.
+
+**2026-12-18: Claude Code CLI replaces the Anthropic HTTP API (API path -> CLI path).** (Supersedes the entry above.)
+- Decision: `LlmClient` starts `claude -p --output-format json --no-session-persistence --tools "" --restricted --safe-mode --setting-sources "" --strict-mcp-config --disable-slash-commands --permission-prompts none --model <llm.model> --system-prompt-file <temp file> [--json-schema <inline JSON>]`. The user prompt goes through stdin. The process runs in an empty temp folder (no project CLAUDE.md), with `CLAUDE_CODE_MAX_OUTPUT_TOKENS` from `Prompt.maxTokens` and `MAX_THINKING_TOKENS=0`; `ANTHROPIC_*_KEY`/`_TOKEN` are removed from its environment so the sign-in is used. The answer is `structured_output` of the JSON result (fallback `result`); failures are read from `is_error`, `subtype`, `api_error_status`, `stop_reason`. `ProcessCommandRunner` kills the process and its descendants at the timeout; stderr goes to a temp file. `Semaphore(1)` keeps one process at a time. A timeout is not retried (it would hold the single slot twice as long); 429/5xx up to 3 attempts, a usage-limit message is not retried; `CLAUDE_CODE_USE_BEDROCK`/`_VERTEX` and `AWS_BEARER_TOKEN_BEDROCK` are removed from the environment too. `checkAvailable()` runs `claude --version`. `temperature`, `tool_choice` and prefill cannot be set through the CLI (the model is unchanged).
+- Reason: the user does not want an API key; the existing `claude` sign-in is used (pattern from the `imece` app's `ClaudeRunner`).
+- Consequences: usage counts against the user's Claude account and its subscription limit instead of per-token billing; data still goes to Anthropic; the server needs `claude` installed and signed in; about 2 s extra per call; CLI version changes can break flags. `llm.base-url` and `llm.api-key` are gone.
+- Alternatives rejected: the HTTP Messages API with a key (what the user wants to avoid); `--bare` (skips the login, so it needs a key); the Agent SDK (extra runtime, same login).
+- Open: verify `--system-prompt-file`, `--restricted` and `--safe-mode` on the installed CLI; check by hand that thinking stays off on the long generation prompt; measure duration and quota use.
+
+**2026-12-19: Time limits 15 min multiple choice and 20 min per coding question (55 in total).**
+- Decision: every level in `Seniority` gets 15 / 20 / 20 minutes instead of 10 / 15 / 15 (40 in total); the coding prompt asks for a problem for about 20 minutes.
+- Reason: the user asked for these limits. Earlier entries that name 10 / 15 minutes are history. The grading poll timeout (15 min) is unrelated.

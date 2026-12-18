@@ -172,7 +172,7 @@ public class GradingService {
         CodeReview review;
         try {
             review = llmClient.chat(new LlmClient.Prompt(SYSTEM_PROMPT, userPrompt, "code_review",
-                    CODE_REVIEW_SCHEMA, 1500, 0.1), CodeReview.class);
+                    CODE_REVIEW_SCHEMA, 1500), CodeReview.class);
             if (review.qualityScore() == null || isBlank(review.feedback())) {
                 throw new LlmException("The model returned a malformed review.");
             }

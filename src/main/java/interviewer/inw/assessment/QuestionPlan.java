@@ -16,7 +16,7 @@ import java.util.stream.Stream;
  * question, a different kind for every story, code and concept question (see {@link QuestionKinds}; at most one code
  * question asks what is wrong), a level-appropriate theme for every code snippet, a different setting, role and
  * opening line for every story, and a different algorithm pattern for each LeetCode-style coding question.
- * Chosen here at random, because a small model left to itself writes near-identical questions
+ * Chosen here at random, because a model left to itself writes near-identical questions
  * ("You are a backend developer at ...").
  */
 record QuestionPlan(

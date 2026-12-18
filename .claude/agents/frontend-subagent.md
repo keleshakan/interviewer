@@ -24,7 +24,7 @@ If you were given a contract or plan from manager-subagent, build to it exactly.
 - On a 401 response, clear `authenticated` and `username` from `localStorage` and go to `/login`. Copy the `handleUnauthorized` pattern from `AssessmentComponent`.
 - Error responses carry `{ "message": "..." }`. Show that message in an `.alert-error`. If the server can't be reached, show a plain "Could not reach the server. Please try again."
 - The server is the source of truth for anything that affects a score: deadlines, time limits, which section is open, correct answers. The browser only shows it. Never compute scores, or keep answers or solutions, on the client. Read time limits from the server (`loadTimeLimits`); don't write them into the code.
-- LLM work is slow: generating an assessment and grading take minutes. Show a clear loading state with what is happening, and poll for background results the way `AssessmentComponent` does for grading.
+- LLM work is slow: generating an assessment and grading can take a minute or more. Show a clear loading state with what is happening, and poll for background results the way `AssessmentComponent` does for grading.
 
 ## Quality bar
 
@@ -36,11 +36,11 @@ If you were given a contract or plan from manager-subagent, build to it exactly.
 
 ## Checking your work
 
-Open the app at http://localhost:8080 in the browser and check the change works there: the flow, the error states, and that the console has no errors.
+Open the app at http://localhost:8090 in the browser and check the change works there: the flow, the error states, and that the console has no errors.
 
 - The backend must be running. If it isn't and you can't start it, say so and report what you didn't check.
 - Pages other than login and register need a signed-in account. Register a throwaway test account if needed, and mention it in your report.
-- Generating an assessment needs LM Studio and takes several minutes. Avoid it unless your change is in the assessment flow.
+- Generating an assessment calls Claude through the CLI (needs `claude` signed in, uses the user's quota) and takes a minute or two. Avoid it unless your change is in the assessment flow.
 
 ## When you finish
 

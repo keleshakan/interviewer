@@ -16,9 +16,13 @@ spring:
         dialect: org.hibernate.dialect.PostgreSQLDialect
     show-sql: false
 
+server:
+  # HTTP port of the app (also used by the CORS list in SecurityConfig and the README).
+  port: 8090
+
 assessment:
-  # Time limits are the limits in Seniority.java (10 min multiple choice and 15 min for each of the two coding
-  # questions: 40 in total) times this factor, rounded to whole minutes. Lower it only to keep test runs short.
+  # Time limits are the limits in Seniority.java (15 min multiple choice and 20 min for each of the two coding
+  # questions: 55 in total) times this factor, rounded to whole minutes. Lower it only to keep test runs short.
   time-scale: 1.0
   review:
     # After writing the multiple-choice questions, the model solves them blind and the ones it flags (wrong intended
@@ -26,9 +30,12 @@ assessment:
     enabled: true
 
 llm:
-  base-url: http://localhost:1235/v1
-  model: qwen2.5-coder-7b-instruct
-  api-key: ${LLM_API_KEY:lm-studio}
+  # Claude Code CLI used in headless mode with the signed-in user's own login (no key needed). Prompts and answers
+  # go to Anthropic through it and count against that account. Change it if `claude` is not on the PATH.
+  command: ${LLM_COMMAND:claude}
+  model: ${LLM_MODEL:claude-sonnet-5-5}
+  # How long to wait for one answer before the CLI process is killed. Writing a full assessment can take a few minutes.
+  read-timeout: PT6M
 
 code-runner:
   docker:
