@@ -27,6 +27,7 @@ import java.util.stream.Collectors;
 /**
  * Asks Claude through the Claude Code CLI installed on this machine, in headless mode ({@code claude -p}), using the user's own sign-in.
  * No key is needed. The prompt goes in through standard input and the answer comes back as one JSON object.
+ * Up to {@code llm.max-concurrent} calls run at the same time; the others wait their turn.
  */
 @Component
 public class LlmClient {
@@ -58,15 +59,18 @@ public class LlmClient {
     private static final Duration VERSION_CHECK_TIMEOUT = Duration.ofSeconds(20);
 
     /**
-     * Only one CLI process runs at a time and the others wait their turn in order. That keeps the account under its
-     * rate limits and stops a long generation from being starved by grading.
+     * At most this many CLI processes run at a time and the others wait their turn in order (fair, first in first
+     * out). The limit keeps the account under its rate limits and the machine's memory in check; a generation uses
+     * several slots at once so its parts finish sooner, and grading shares the same queue.
      */
-    private final Semaphore oneAtATime = new Semaphore(1, true);
+    private final Semaphore slots;
 
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
     private final String command;
     private final String model;
-    private final Duration timeout;
+    private final Duration baseTimeout;
+    private final Duration perThousandTokens;
+    private final Duration maxTimeout;
     private final CommandRunner runner;
     private final Sleeper sleeper;
     /** An empty directory, so the CLI finds no CLAUDE.md, project settings or agent files of this project. */
@@ -76,14 +80,39 @@ public class LlmClient {
     @Autowired
     public LlmClient(@Value("${llm.command:claude}") String command,
                      @Value("${llm.model}") String model,
-                     @Value("${llm.read-timeout:PT6M}") Duration readTimeout) {
-        this(command, model, readTimeout, new ProcessCommandRunner(), duration -> Thread.sleep(duration));
+                     @Value("${llm.read-timeout:PT5M}") Duration readTimeout,
+                     @Value("${llm.read-timeout-per-1000-tokens:PT1M}") Duration perThousandTokens,
+                     @Value("${llm.max-read-timeout:PT25M}") Duration maxReadTimeout,
+                     @Value("${llm.max-concurrent:4}") int maxConcurrent) {
+        this(command, model, readTimeout, perThousandTokens, maxReadTimeout, new ProcessCommandRunner(),
+                duration -> Thread.sleep(duration), maxConcurrent);
     }
 
+    /** A fixed timeout for every call; used by tests that subclass the client. */
+    public LlmClient(String command, String model, Duration readTimeout) {
+        this(command, model, readTimeout, Duration.ZERO, readTimeout, new ProcessCommandRunner(),
+                duration -> Thread.sleep(duration));
+    }
+
+    /** A fixed timeout for every call. */
     LlmClient(String command, String model, Duration readTimeout, CommandRunner runner, Sleeper sleeper) {
+        this(command, model, readTimeout, Duration.ZERO, readTimeout, runner, sleeper);
+    }
+
+    LlmClient(String command, String model, Duration readTimeout, Duration perThousandTokens, Duration maxReadTimeout,
+              CommandRunner runner, Sleeper sleeper) {
+        this(command, model, readTimeout, perThousandTokens, maxReadTimeout, runner, sleeper, 1);
+    }
+
+    LlmClient(String command, String model, Duration readTimeout, Duration perThousandTokens, Duration maxReadTimeout,
+              CommandRunner runner, Sleeper sleeper, int maxConcurrent) {
+        this.slots = new Semaphore(Math.max(1, maxConcurrent), true);
         this.command = command;
         this.model = model;
-        this.timeout = readTimeout;
+        this.baseTimeout = readTimeout;
+        this.perThousandTokens = perThousandTokens;
+        // The cap never lowers the base: a misconfigured cap must not make every call fail early.
+        this.maxTimeout = maxReadTimeout.compareTo(readTimeout) < 0 ? readTimeout : maxReadTimeout;
         this.runner = runner;
         this.sleeper = sleeper;
     }
@@ -112,6 +141,15 @@ public class LlmClient {
             throw new LlmException("The claude command did not start properly. Check that Claude Code is installed.");
         }
         cliChecked = true;
+    }
+
+    /**
+     * How long one call may run: a base plus an allowance per 1000 output tokens it may write (a long answer takes
+     * longer to produce), at most the configured cap.
+     */
+    Duration timeoutFor(Prompt prompt) {
+        Duration scaled = baseTimeout.plus(perThousandTokens.multipliedBy(Math.max(0, prompt.maxTokens())).dividedBy(1000));
+        return scaled.compareTo(maxTimeout) > 0 ? maxTimeout : scaled;
     }
 
     /** Sends the prompt and maps the model's JSON answer to {@code type}. */
@@ -150,7 +188,7 @@ public class LlmClient {
     /** Sends the prompt and returns the raw JSON text the model produced. */
     public String chatJson(Prompt prompt) {
         try {
-            oneAtATime.acquire();
+            slots.acquire();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new LlmException("Interrupted while waiting for Claude.");
@@ -161,8 +199,8 @@ public class LlmClient {
             systemFile = Files.createTempFile(workDir(), "system-", ".txt");
             Files.writeString(systemFile, prompt.system(), StandardCharsets.UTF_8);
             CommandRunner.Request request = new CommandRunner.Request(arguments(prompt, systemFile),
-                    environment(prompt), inheritedCredentials(), workDir(), prompt.user(), timeout);
-            return answer(prompt, execute(request));
+                    environment(prompt), inheritedCredentials(), workDir(), prompt.user(), timeoutFor(prompt));
+            return answer(prompt, execute(prompt, request));
         } catch (IOException e) {
             throw couldNotRun(e);
         } finally {
@@ -173,7 +211,7 @@ public class LlmClient {
                     // A leftover file in the temporary directory is harmless.
                 }
             }
-            oneAtATime.release();
+            slots.release();
         }
     }
 
@@ -271,12 +309,15 @@ public class LlmClient {
     }
 
     /**
-     * Runs the CLI and retries temporary API problems up to {@link #MAX_ATTEMPTS} times. A timeout is not retried:
-     * a second run would hold the single request slot for twice as long.
+     * Runs the CLI and retries temporary API problems up to {@link #MAX_ATTEMPTS} times. A timeout is retried once:
+     * a slow answer is often a one-off, and failing a long generation for it wastes all the work before it. An
+     * interrupt (cancelled job) is never retried.
      */
-    private Outcome execute(CommandRunner.Request request) {
+    private Outcome execute(Prompt prompt, CommandRunner.Request request) {
+        boolean timedOutBefore = false;
         for (int attempt = 1; ; attempt++) {
             CommandRunner.Result result;
+            long started = System.nanoTime();
             try {
                 result = runner.run(request);
             } catch (CommandRunner.StartFailedException e) {
@@ -289,7 +330,16 @@ public class LlmClient {
                 throw new LlmException("The request to the model was interrupted.");
             }
             if (result.timedOut()) {
-                throw new LlmException("Claude took too long to answer.");
+                long minutes = request.timeout().toMinutes();
+                log.warn("The call '{}' (max {} tokens) hit its {} min time limit after {} s", prompt.schemaName(),
+                        prompt.maxTokens(), minutes, Duration.ofNanos(System.nanoTime() - started).toSeconds());
+                if (timedOutBefore || Thread.currentThread().isInterrupted()) {
+                    throw new LlmException("Claude took too long to answer (more than " + minutes
+                            + " minutes, tried twice). Please try again.");
+                }
+                timedOutBefore = true;
+                attempt--; // a timeout does not use up the attempts meant for API problems
+                continue;
             }
             Outcome outcome = parse(result);
             if (!outcome.retryable() || attempt == MAX_ATTEMPTS) {

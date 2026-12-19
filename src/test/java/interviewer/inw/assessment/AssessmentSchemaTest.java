@@ -36,6 +36,21 @@ class AssessmentSchemaTest {
         assertThat((Integer) code.get("maxLength")).isGreaterThan(AssessmentSchema.MIN_CODE_LENGTH);
     }
 
+    @Test
+    void aGroupCallAsksForOnlyItsOwnGroup() {
+        assertThat(propertyNames(AssessmentSchema.multipleChoice(3, 0, 0))).containsExactly("storyQuestions");
+        assertThat(propertyNames(AssessmentSchema.multipleChoice(0, 3, 0))).containsExactly("codeQuestions");
+        assertThat(propertyNames(AssessmentSchema.multipleChoice(0, 0, 4))).containsExactly("conceptQuestions");
+        Map<String, Object> concepts = property(AssessmentSchema.multipleChoice(0, 0, 4), "conceptQuestions");
+        assertThat(concepts.get("minItems")).isEqualTo(4);
+        assertThat(concepts.get("maxItems")).isEqualTo(4);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> propertyNames(Map<String, Object> schema) {
+        return List.copyOf(((Map<String, Object>) schema.get("properties")).keySet());
+    }
+
     @SuppressWarnings("unchecked")
     private static void collectUnboundedStrings(Map<String, Object> node, String path, List<String> unbounded) {
         if ("string".equals(node.get("type")) && !node.containsKey("enum") && !node.containsKey("maxLength")) {

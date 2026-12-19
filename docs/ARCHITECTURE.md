@@ -36,10 +36,10 @@ defines the `Clock` bean (`Clock.systemUTC()`).
 
 | Package | Owns | Main classes |
 |---|---|---|
-| `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (start, advance, submit, time limits; holds `StoredAssessment` in the session), `GenerationJobs` (background generation: one thread, queue of 4, jobs in memory, expiry 30 min after finishing), `GenerationJob` (one job's state, synchronized), `GenerationController` (`/api/assessment/generation`; the session holds only the job id `generationJob`), `GenerationStatus` (what the page polls), `GenerationStage` (the six stages and their labels), `GenerationProgress` (stage callback), `GenerationCancelledException`, `AssessmentGenerator` (prompt, validation, option shuffling, builds hidden tests), `AssessmentSchema` (JSON schemas for the multiple-choice, coding and review calls, question counts, fixed `TOPICS`), `QuestionKinds` (the kinds of questions and their instructions), `MultipleChoiceChecks` (rule checks of a question), `SnippetProgram` (turns a code question's snippet into a runnable program, reads what an answer claims; pure), `SnippetVerifier` (runs the snippet through `CodeRunner` and gives a MATCH / MISMATCH / SKIPPED verdict on the answer key), `QuestionReviewer` (blind review by the model), `QuestionPlan` (random topics, kinds, story settings, coding patterns), `CodeThemes` (per-level code-snippet themes), `CodingPatterns` (per-level LeetCode difficulty and algorithm patterns), `GeneratedAssessment` (server-side model incl. secrets), `Seniority` (levels, production time limits, prompt guidance), `Section` (mc / coding / coding2), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
+| `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (start, advance, submit, time limits; holds `StoredAssessment` in the session), `GenerationJobs` (background generation: one thread, queue of 4, jobs in memory, expiry 30 min after finishing), `GenerationJob` (one job's state, synchronized), `GenerationController` (`/api/assessment/generation`; the session holds only the job id `generationJob`), `GenerationStatus` (what the page polls), `GenerationStage` (the six stages and their labels), `GenerationProgress` (stage callback), `GenerationCancelledException`, `GenerationParts` (package-private: runs the parallel model calls of one generation on daemon threads, fail fast, `close()` interrupts unfinished parts), `AssessmentGenerator` (prompt, validation, option shuffling, builds hidden tests), `AssessmentSchema` (JSON schemas for the multiple-choice, coding and review calls, question counts, fixed `TOPICS`), `QuestionKinds` (the kinds of questions and their instructions), `MultipleChoiceChecks` (rule checks of a question), `SnippetProgram` (turns a code question's snippet into a runnable program, reads what an answer claims; pure), `SnippetVerifier` (runs the snippet through `CodeRunner` and gives a MATCH / MISMATCH / SKIPPED verdict on the answer key), `QuestionReviewer` (blind review by the model), `QuestionPlan` (random topics, kinds, story settings, coding patterns), `CodeThemes` (per-level code-snippet themes), `CodingPatterns` (per-level LeetCode difficulty and algorithm patterns), `GeneratedAssessment` (server-side model incl. secrets), `Seniority` (levels, production time limits, prompt guidance), `Section` (mc / coding / coding2), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
 | `grading` | Grading coding answers, running code, polling endpoint | `GradingService` (single-thread background executor), `CodeRunner` (compile locally with `--release 21`, then run each input through a `Sandbox`), `Sandbox` (package-private: how a run starts) with `LocalSandbox` (child JVM with limits) and `DockerSandbox` (throw-away container, optional), `SourceGuard` (static screen of untrusted source for blocked APIs), `JudgeProgram` (assembles `Solution` + hidden harness + `Judge` helper from `resources/judge/Judge.java.txt`), `GradingScores` (score formulas), `EvaluationView` (what the browser sees), `GradingController`, `GradingCleanup` (marks interrupted grading FAILED at startup) |
 | `learning` | Persisted results and the "Learn from Mistakes" overview | Entities `AssessmentResult`, `QuestionAttempt`, `AnswerEvaluation`; repositories `AssessmentResultRepository`, `QuestionAttemptRepository`, `AnswerEvaluationRepository`; `LearningService`, `LearningController`, `LearningOverview`; `SectionSeconds`, `FocusLoss`, `AssessmentPoints` (points out of 100), `GradedQuestion`, enums `AnswerType`, `GradingStatus` |
-| `llm` | The only way to call the model | `LlmClient` (`Prompt` record, one request at a time, JSON-schema output), `JsonSchemas` (schema builder helpers), `LlmException` (message is safe to show users) |
+| `llm` | The only way to call the model | `LlmClient` (`Prompt` record, up to `llm.max-concurrent` requests at once in fair FIFO order, per-call timeout scaled by output tokens, JSON-schema output), `JsonSchemas` (schema builder helpers), `LlmException` (message is safe to show users) |
 | `user` | Users and registration | `User` entity, `UserRepository`, `UserService` (also the `UserDetailsService`) |
 | `config` | Security | `SecurityConfig` (BCrypt, `AuthenticationManager`, filter chain, CORS) |
 | `controller` | Auth API and SPA forwarding | `AuthController`, `SpaController` |
@@ -86,7 +86,13 @@ section 12).
    - `QuestionPlan.random` picks a distinct topic per question (from `AssessmentSchema.TOPICS`), question kinds,
      code themes (`CodeThemes.forLevel`), story setting/role/opening, and the coding questions' difficulty and two different
      algorithm patterns (`CodingPatterns`).
-   - Call 1 (`AssessmentSchema.multipleChoice(3, 3, 4)`, max 6000 tokens): 3 story, 3 code and
+   - Writing (stage `WRITING_QUESTIONS`): four calls at the same time on `GenerationParts` workers, submitted in the
+     order coding, stories, code, concepts. The multiple-choice questions come from three calls, one per group
+     (`multiple_choice_stories` 3 questions, max 7000 output tokens; `multiple_choice_code` 3, max 6400;
+     `multiple_choice_concepts` 4, max 5000: `groupTokens` = 1000 + 2000 / 1800 / 1000 per question). Each uses the
+     shared prompt, plan text and `AssessmentSchema.multipleChoice` builders with the other groups' counts at 0, so it
+     sees only its own plan lines. The job thread waits for the three (any part's failure, coding included, ends the
+     wait at once) and merges them in fixed group order, never completion order. Together 3 story, 3 code and
      4 concept questions (30% narrative, 70% direct). Each question's fields come in this order: `question`, `answerFormat` (what all four
      answers are), `explanation` (the answer worked out first), `correctAnswer`, then 3 `wrongAnswers` as
      `{mistake, answer}`: each wrong answer is a near miss built from a concrete misconception, so it is about the
@@ -113,7 +119,14 @@ section 12).
      rule throws `AssessmentGenerationException`. Flags and rewrites are logged at INFO.
    - Questions are interleaved (`mixQuestions`) and options shuffled; the correct index is recorded server-side.
      The mistakes only steer the model; they are not shown.
-   - Call 2 (`AssessmentSchema.coding(2)`): the 2 coding questions, with only the coding guidance of the level.
+   - The coding call (`AssessmentSchema.coding(2)`, max 10000 tokens): the 2 coding questions, with only the coding
+     guidance of the level. It runs on its own worker beside the multiple-choice path, together with its reference
+     runs; a latch tells the job thread when its answer is written and checked. The job thread reports
+     `WRITING_CODING` and `TESTING_CODING` only at the end, after the multiple-choice path: normally the coding part is
+     finished by then and both stages flash by; otherwise the page shows them while the job waits. A coding failure is
+     noticed during the wait for the questions or at the next stage boundary. Only the job thread reports stages.
+     When the job ends for any reason (success, failure, cancel), `GenerationParts.close()` interrupts every unfinished
+     part, which kills its `claude` process.
    - Each coding question is LeetCode-style: no story, a problem statement, 2-3 examples and constraints. The model
      writes `class Solution` twice (starter with a TODO, reference solution), a hidden harness (`public class Main`
      reading one parameter per input line with the server's `Judge` helper and printing with `Judge.print`), the
@@ -154,7 +167,7 @@ Rules, all enforced on the server in `AssessmentController`:
 - **Timing in responses**: `TimingView {section, deadline (epoch ms), serverNow (epoch ms), limits}`. The browser
   computes `clockOffset = serverNow - Date.now()` so a wrong local clock does not change the countdown, ticks every
   second, catches up on `visibilitychange`, and calls advance/submit automatically when time is up.
-- **Limits**: every level has 15 min multiple choice and 20 min for each coding question (55 min in total), set
+- **Limits**: every level has 20 min multiple choice and 20 min for each coding question (60 min in total), set
   in `Seniority`.
 - **`assessment.time-scale`**: `TimeLimits` multiplies the limits in `Seniority` by this factor and rounds to
   whole minutes (minimum 1). It is 1.0; lower it only to keep test runs short. The LLM prompt still sizes the coding
@@ -291,8 +304,11 @@ points of a submitted assessment (held in memory until grading ends).
 - **Server is the source of truth** for anything that affects scoring: which section is open, time limits,
   deadlines, lateness, time used, scores. The browser only displays and auto-triggers.
 - **LLM constraints.** Only `LlmClient` calls the model, always by starting `claude -p` (see the 2026-12-18 CLI
-  decision). One process at a time (fair `Semaphore(1)`: the account's rate limits, predictable usage, and grading
-  cannot starve generation). `llm.read-timeout` (default `PT6M`) kills the process and its children. The user prompt
+  decision). Up to `llm.max-concurrent` (default 4) processes at once, fair FIFO semaphore; a generation uses up
+  to 4 (3 multiple-choice writers and the coding writer), grading 1, no priority between them. Each call's time limit
+  is `llm.read-timeout` + `llm.read-timeout-per-1000-tokens` per 1000 output tokens, at most `llm.max-read-timeout`
+  (5 min + 1 min per 1000, cap 25 min); at the limit the process and its children are killed and the call is retried
+  once. An interrupt (cancelled job) kills the process and is never retried. The user prompt
   goes in through stdin; the system prompt through `--system-prompt-file` (temp file: the Windows command line is
   limited); the schema through `--json-schema` as inline JSON (`JsonSchemas.sanitizeForClaude`; on Windows quotes are
   escaped by `escapeQuotesForWindows`); the answer is `structured_output` of the JSON result (fallback `result`) and
@@ -319,14 +335,16 @@ points of a submitted assessment (held in memory until grading ends).
 | `assessment.time-scale` | `application.yaml` | `1.0` | Same as the code default. Lower it only for short test runs. Must be > 0. |
 | `llm.command` | `application.yaml` | env `LLM_COMMAND`, default `claude` | The Claude Code CLI. When not on the PATH, `~/.local/bin` is tried; a value with a slash is used as is. |
 | `llm.model` | `application.yaml` | env `LLM_MODEL`, default `claude-sonnet-5-5` | Passed as `--model`. |
-| `llm.read-timeout` | `application.yaml` | `PT6M` | One CLI run before the process is killed; see Known issues. |
+| `llm.read-timeout`, `llm.read-timeout-per-1000-tokens`, `llm.max-read-timeout` | `application.yaml` | `PT5M`, `PT1M`, `PT25M` | Time limit of one CLI run: base plus 1 min per 1000 output tokens the call may write, capped (stories call 12 min, coding 15 min). A timeout is retried once. |
+| `llm.max-concurrent` | `application.yaml` | env `LLM_MAX_CONCURRENT`, default 4 | How many `claude` processes may run at once (values below 1 mean 1). 1 restores serial calls. |
 | `code-runner.docker.enabled` | `application.yaml` | `false` | Run code in throw-away containers. Docker is checked (daemon and image) at first use and every 5 minutes; if it does not answer, the local sandbox is used (one WARN per change). `CodeRunner` logs the sandbox at startup. |
 | `code-runner.docker.image` | `application.yaml` | `eclipse-temurin:21-jre` | Pull it beforehand: runs use `--pull never`. |
 | `code-runner.docker.memory`, `pids-limit` | `application.yaml` | `256m`, `64` | Container limits (`--memory`, `--memory-swap`, `--pids-limit`). |
 | `code-runner.docker.timeout` | `application.yaml` | `10s` | Per run; longer than the local 4 s because of container start, so tests get more wall time with Docker. |
 
-Constants in code worth knowing: `AssessmentController.GRACE` (60 s), `AssessmentGenerator.MAX_ANSWER_TOKENS`
-(6000) and `MIN_TESTS` (3), `CodeRunner.DEFAULT_TIMEOUT` (4 s), grading queue size 20, frontend poll interval 5 s and
+Constants in code worth knowing: `AssessmentController.GRACE` (60 s), `AssessmentGenerator.groupTokens`
+(7000 / 6400 / 5000 for the story / code / concept calls), `multipleChoiceTokens` (rewrite call: 1000 + 1500 x
+questions), `MAX_CODING_TOKENS` (10000) and `MIN_TESTS` (3), `CodeRunner.DEFAULT_TIMEOUT` (4 s), grading queue size 20, frontend poll interval 5 s and
 poll timeout 15 min.
 
 ## 10. Known issues and limits
@@ -345,13 +363,17 @@ poll timeout 15 min.
   is closed or the computer sleeps for over 30 minutes, the session, the assessment in progress and the sign-in are
   lost.
 - Generation jobs live in memory: a restart loses them (polling then gets 404). One generation runs at a time for
-  the whole app and shares the single LLM slot with grading. Leaving the page does not cancel a running job; it
+  the whole app; it runs up to 4 `claude` processes at once and shares the `llm.max-concurrent` slots with grading.
+  Four parallel processes mean more rate-limit (429) and memory pressure (roughly 200-300 MB each);
+  `LLM_MAX_CONCURRENT=1` restores serial calls. Each multiple-choice call sees only its own group's plan lines, and
+  the local sandbox's 4 s run timeout may fire on a loaded machine (watch "graded by AI review only"). Leaving the page does not cancel a running job; it
   finishes and expires 30 minutes later. A cancel kills the CLI process and its children; whether Anthropic
   stops counting the request then is not verified.
 - `AssessmentSchema.MAX_*` length limits reach Claude only as description text (`--json-schema` has no length bounds). Java enforces them with a 1.5x
   tolerance (`MultipleChoiceChecks.lengthProblems`, `AssessmentGenerator.codingLengthProblems`).
-- `llm.read-timeout` is `PT6M`; a timeout is not retried (a retry would hold the single LLM slot for 12 minutes) and is
-  reported as "Claude took too long to answer." Verify real durations on the first live run.
+- A call that hits its time limit twice fails with "Claude took too long to answer (more than N minutes, tried
+  twice). Please try again." Verify real durations on the first live runs (log "Part ... finished in N s" and
+  "Prepared a ... assessment in N s").
 - CLI risks: `--system-prompt-file` is not in `claude --help` (works in the reference app `imece`, may change); flags
   depend on the installed CLI version; about 2 s cold start and the system prompt cost on every call; whether
   `MAX_THINKING_TOKENS=0` really turns thinking off on the heavy prompts is not verified; a `.cmd` wrapper of the CLI
@@ -670,3 +692,30 @@ the code when this document was created; where the code does not say why, this i
 **2026-12-19: Time limits 15 min multiple choice and 20 min per coding question (55 in total).**
 - Decision: every level in `Seniority` gets 15 / 20 / 20 minutes instead of 10 / 15 / 15 (40 in total); the coding prompt asks for a problem for about 20 minutes.
 - Reason: the user asked for these limits. Earlier entries that name 10 / 15 minutes are history. The grading poll timeout (15 min) is unrelated.
+
+**2026-12-19: Multiple-choice limit raised from 15 to 20 minutes (60 in total).**
+- Decision: every level in `Seniority` gets 20 / 20 / 20 minutes; the coding limit is unchanged. The frontend reads the limits from `/api/assessment/time-limits`, so it needed no change.
+- Reason: the user asked for it. The entry above is history.
+
+**2026-12-19: Assessment generation runs its model calls in parallel (implemented 2026-12-19; details in `docs/parallel-generation-plan.md`).**
+- Decision: the single 10-question multiple-choice call is split into three calls (3 story, 3 code, 4 concept questions,
+  at most 7000 / 6400 / 5000 output tokens) that run at the same time as the coding call. Prompt, plan lines and schema
+  of each call come from the existing builders with the other groups' counts at 0. The three results are merged in
+  fixed group order into one `MultipleChoiceSet`; checks, snippet runs, the blind review (one call over all 10), the
+  rewrite and the question order are unchanged. The coding call and its reference runs run in a worker beside the
+  multiple-choice path and are joined at the end. `LlmClient` allows `llm.max-concurrent` (default 4) processes at once
+  instead of one (fair FIFO; grading shares the slots, no priority). A new package-private `GenerationParts` runs the
+  parts on daemon threads, fails fast (the first failure's message wins, the other parts are interrupted and their
+  `claude` processes killed) and cancels everything when the job is cancelled. Only the job thread reports stages;
+  `WRITING_QUESTIONS` covers the parallel writing, `WRITING_CODING` and `TESTING_CODING` are reported at the end.
+  One generation job at a time stays.
+- Reason: the user finds about 21 minutes too long and the usage limit is not a concern; output length decides the
+  duration of a call, so shorter parallel calls and hiding the coding call behind the question path cut the wall time
+  and make "cut off" and "took too long" errors rarer (smaller limits per call).
+- Alternatives rejected: checks and review per group (three reviews, changes the rewrite cap and the 10-question
+  context); several generation jobs in parallel (up to 8 processes, account rate limits); a priority or reserved slot
+  for generation over grading (almost no gain); a set of current stages in `GenerationJob` (changes the status
+  semantics for no visible gain on a one-line status); a bigger model-side batch (does not shorten a call).
+- Limits and risks: more 429s and memory use with 4 CLI processes (`LLM_MAX_CONCURRENT=1` restores serial calls); each
+  call sees only its own group's plan lines; the local sandbox's 4 s run timeout may fire on a loaded machine.
+  Sections 3, 4.2, 8, 9 and 10 describe the implementation.

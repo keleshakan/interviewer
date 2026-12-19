@@ -16,6 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -279,12 +280,56 @@ class LlmClientTest {
     }
 
     @Test
-    void doesNotRetryATimeout() {
+    void retriesATimeoutOnceAndSucceeds() {
         CommandRunner.Result timeout = new CommandRunner.Result(-1, "", "", true);
 
-        assertThatThrownBy(() -> clientAnswering(timeout, ok(OK)).chatJson(PROMPT))
-                .isInstanceOf(LlmException.class).hasMessage("Claude took too long to answer.");
+        assertThat(clientAnswering(timeout, ok(OK)).chatJson(PROMPT)).isNotBlank();
+        assertThat(requests).hasSize(2);
+    }
+
+    @Test
+    void failsWithTheLimitInTheMessageAfterTwoTimeouts() {
+        CommandRunner.Result timeout = new CommandRunner.Result(-1, "", "", true);
+        outputs.addAll(List.of(timeout, timeout, ok(OK)));
+        LlmClient client = new LlmClient("claude", "m", Duration.ofMinutes(5), Duration.ofMinutes(1),
+                Duration.ofMinutes(25), request -> {
+                    requests.add(request);
+                    return (CommandRunner.Result) outputs.remove(0);
+                }, sleeps::add);
+
+        assertThatThrownBy(() -> client.chatJson(PROMPT)).isInstanceOf(LlmException.class)
+                .hasMessage("Claude took too long to answer (more than 5 minutes, tried twice). Please try again.");
+        assertThat(requests).hasSize(2);
+    }
+
+    @Test
+    void doesNotRetryACancelledCall() {
+        assertThatThrownBy(() -> clientAnswering(new InterruptedException("cancelled"), ok(OK)).chatJson(PROMPT))
+                .isInstanceOf(LlmException.class).hasMessage("The request to the model was interrupted.");
         assertThat(requests).hasSize(1);
+    }
+
+    @Test
+    void timeoutGrowsWithTheTokenLimitAndIsCapped() {
+        LlmClient client = new LlmClient("claude", "m", Duration.ofMinutes(5), Duration.ofMinutes(1),
+                Duration.ofMinutes(25), request -> ok(OK), sleeps::add);
+
+        assertThat(client.timeoutFor(new LlmClient.Prompt("s", "u", "t", SCHEMA, 1500)))
+                .isEqualTo(Duration.ofSeconds(5 * 60 + 90));
+        assertThat(client.timeoutFor(new LlmClient.Prompt("s", "u", "t", SCHEMA, 16000))).isEqualTo(Duration.ofMinutes(21));
+        assertThat(client.timeoutFor(new LlmClient.Prompt("s", "u", "t", SCHEMA, 32000))).isEqualTo(Duration.ofMinutes(25));
+    }
+
+    @Test
+    void theScaledTimeoutIsUsedForTheRequest() {
+        LlmClient client = new LlmClient("claude", "m", Duration.ofMinutes(5), Duration.ofMinutes(1),
+                Duration.ofMinutes(25), request -> {
+                    requests.add(request);
+                    return ok(OK);
+                }, sleeps::add);
+        client.chatJson(new LlmClient.Prompt("s", "u", "t", SCHEMA, 10000));
+
+        assertThat(requests.get(0).timeout()).isEqualTo(Duration.ofMinutes(15));
     }
 
     @Test
@@ -417,6 +462,93 @@ class LlmClientTest {
         second.get(5, TimeUnit.SECONDS);
         assertThat(order).containsExactly("one", "two");
         assertThat(maxRunning.get()).isEqualTo(1);
+    }
+
+    /** A client with {@code slots} slots whose calls block until released; counts how many run at once. */
+    private LlmClient blockingClient(int slots, CountDownLatch release, AtomicInteger running, AtomicInteger maxRunning) {
+        return new LlmClient("claude", "m", Duration.ofSeconds(5), Duration.ZERO, Duration.ofSeconds(5), request -> {
+            maxRunning.accumulateAndGet(running.incrementAndGet(), Math::max);
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } finally {
+                running.decrementAndGet();
+            }
+            return ok(OK);
+        }, sleeps::add, slots);
+    }
+
+    @Test
+    void allowsAsManyRequestsAtOnceAsConfigured() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger maxRunning = new AtomicInteger();
+        LlmClient client = blockingClient(3, release, running, maxRunning);
+
+        List<Future<String>> calls = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            calls.add(executor.submit(() -> client.chatJson(PROMPT)));
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (running.get() < 3 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        Thread.sleep(200);
+        // The fourth call waits for a slot.
+        assertThat(running.get()).isEqualTo(3);
+        release.countDown();
+
+        for (Future<String> call : calls) {
+            call.get(5, TimeUnit.SECONDS);
+        }
+        assertThat(maxRunning.get()).isEqualTo(3);
+    }
+
+    @Test
+    void aCountBelowOneMeansOne() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger maxRunning = new AtomicInteger();
+        LlmClient client = blockingClient(0, release, running, maxRunning);
+
+        Future<String> first = executor.submit(() -> client.chatJson(PROMPT));
+        Future<String> second = executor.submit(() -> client.chatJson(PROMPT));
+        Thread.sleep(200);
+        release.countDown();
+
+        first.get(5, TimeUnit.SECONDS);
+        second.get(5, TimeUnit.SECONDS);
+        assertThat(maxRunning.get()).isEqualTo(1);
+    }
+
+    @Test
+    void aWaiterForASlotThatIsInterruptedFailsAndKeepsTheFlag() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger running = new AtomicInteger();
+        LlmClient client = blockingClient(2, release, running, new AtomicInteger());
+        executor.submit(() -> client.chatJson(PROMPT));
+        executor.submit(() -> client.chatJson(PROMPT));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (running.get() < 2 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        AtomicReference<Boolean> flag = new AtomicReference<>();
+        Thread waiter = new Thread(() -> {
+            try {
+                client.chatJson(PROMPT);
+            } catch (RuntimeException e) {
+                thrown.set(e);
+                flag.set(Thread.currentThread().isInterrupted());
+            }
+        });
+        waiter.start();
+        Thread.sleep(200);
+        waiter.interrupt();
+        waiter.join(5000);
+        release.countDown();
+
+        assertThat(thrown.get()).isInstanceOf(LlmException.class).hasMessage("Interrupted while waiting for Claude.");
+        assertThat(flag.get()).isTrue();
     }
 
     private static LlmClient.Prompt prompt(String user) {

@@ -18,7 +18,7 @@ An AI-powered technical assessment platform for Java developers. It generates a 
     pattern: you implement one method of `class Solution`.
 - **Live progress while the assessment is prepared** (writing, checking, reviewing, coding questions), with elapsed
   time and a Cancel button. The app checks that the claude command is available before it starts.
-- **55 minutes:** 15 for the multiple-choice questions and 20 for each coding question.
+- **60 minutes:** 20 for the multiple-choice questions and 20 for each coding question.
 - **Stay on the page:** leaving the assessment (another tab, window or application) gives one warning; leaving a
   second time submits and finishes it with the answers given so far.
 - **Points out of 100:** 4 per correct multiple-choice question (40) and up to 30 per coding question.
@@ -37,6 +37,7 @@ Java 21, Spring Boot 4.2, Spring Security, PostgreSQL, Vue 3, and Claude through
 - JDK 21. A full JDK is needed, because coding answers are compiled.
 - PostgreSQL.
 - Claude Code installed and signed in: the `claude` command is on the PATH (or in `~/.local/bin`), and you ran `claude` once and signed in with `/login`. No API key is needed; any Anthropic key or token in the environment is hidden from the CLI. Set `LLM_COMMAND` (`llm.command`) if the command has another name or path, and `LLM_MODEL` to use another model.
+- Generating an assessment runs up to 4 `claude` calls at the same time to finish sooner; set `LLM_MAX_CONCURRENT` (`llm.max-concurrent`) to a lower number, or 1, if you hit rate limits or memory problems.
 - Note: assessment prompts, including candidate answers, are sent to Anthropic through Claude Code, and the usage counts against your Claude account or subscription.
 
 **Steps:**

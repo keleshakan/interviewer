@@ -28,8 +28,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Prepares assessments in the background, one at a time for the whole app: the model answers one request at a time
- * anyway, so parallel generations would only interleave and make every candidate wait longer. Jobs live in memory;
+ * Prepares assessments in the background, one at a time for the whole app. One generation already runs up to four
+ * {@code claude} processes at once; two generations would mean eight, which the account's rate limits and the
+ * machine's memory would not take. Jobs live in memory;
  * the session keeps only the job id, and the request thread puts the finished assessment into the session (see
  * {@code AssessmentController.start}).
  */

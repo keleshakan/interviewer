@@ -4,8 +4,10 @@ import interviewer.inw.grading.CodeRunner;
 import interviewer.inw.grading.JudgeProgram;
 import interviewer.inw.grading.SourceGuard;
 import interviewer.inw.llm.LlmClient;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -18,9 +20,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -48,6 +54,15 @@ public class AssessmentGenerator {
     static final int TOKENS_PER_QUESTION = 1500;
     static final int TOKENS_OVERHEAD = 1000;
 
+    /**
+     * Per question in the three parallel first calls (see {@link #groupTokens}): a story is three paragraphs plus
+     * the answers, a code question a long snippet, a concept question is short. Each call stays far below the old
+     * 16,000 for ten questions, and its cut-off retry (twice the limit) stays under the retry cap.
+     */
+    static final int STORY_TOKENS_PER_QUESTION = 2000;
+    static final int CODE_TOKENS_PER_QUESTION = 1800;
+    static final int CONCEPT_TOKENS_PER_QUESTION = 1000;
+
     /** Two coding questions with statement, examples, starter code, reference solution, harness and tests: 2,500-4,500. */
     static final int MAX_CODING_TOKENS = 10000;
 
@@ -66,13 +81,26 @@ public class AssessmentGenerator {
     private final QuestionReviewer reviewer;
     private final SnippetVerifier snippetVerifier;
     private final boolean reviewEnabled;
+    /**
+     * Runs the parallel model calls of a generation (at most 4 threads alive, as only one generation runs at a time).
+     * Platform daemon threads, like the generation thread itself; no thread exists until a generation starts.
+     */
+    private final ExecutorService pool;
 
     /**
      * @param reviewEnabled let the model solve the questions blind and rewrite the ones it flags (about one more
      *                      minute); the rule checks of {@link MultipleChoiceChecks} always run
      */
+    @Autowired
     public AssessmentGenerator(LlmClient llmClient, CodeRunner codeRunner,
                                @Value("${assessment.review.enabled:true}") boolean reviewEnabled) {
+        this(llmClient, codeRunner, reviewEnabled, Executors.newCachedThreadPool(
+                Thread.ofPlatform().name("generation-part-", 0).daemon().factory()));
+    }
+
+    /** With a given pool, so tests can see when a part has completely finished. */
+    AssessmentGenerator(LlmClient llmClient, CodeRunner codeRunner, boolean reviewEnabled, ExecutorService pool) {
+        this.pool = pool;
         this.llmClient = llmClient;
         this.codeRunner = codeRunner;
         this.reviewer = new QuestionReviewer(llmClient);
@@ -80,10 +108,15 @@ public class AssessmentGenerator {
         this.reviewEnabled = reviewEnabled;
     }
 
+    @PreDestroy
+    void shutdown() {
+        pool.shutdownNow();
+    }
+
     /**
-     * Writes the multiple-choice questions, checks them (rules, then a blind review by the model) and rewrites the
-     * flagged ones, then writes the coding questions in a second call. Two calls keep each prompt focused and give
-     * each part the full answer budget.
+     * Writes the multiple-choice questions in three parallel calls (stories, code, concepts) beside the coding
+     * call, then checks the merged ten questions (rules, then a blind review by the model) and rewrites the flagged
+     * ones. Separate calls keep each prompt focused, give each part its own answer budget and shorten the wait.
      */
     public GeneratedAssessment generate(Seniority seniority) {
         return generate(seniority, GenerationProgress.NONE);
@@ -105,25 +138,104 @@ public class AssessmentGenerator {
     GeneratedAssessment generate(Seniority seniority, QuestionPlan plan, GenerationProgress progress) {
         log.debug("Question plan:\n{}", plan.describe());
 
-        progress.stage(GenerationStage.WRITING_QUESTIONS);
+        try (GenerationParts parts = new GenerationParts(pool)) {
+            // Before any call, so a job cancelled while queued spends no quota.
+            progress.stage(GenerationStage.WRITING_QUESTIONS);
+            // The coding call goes first: it is the slowest to finish, and the shorter parts then wait for a slot.
+            CodingPart coding = startCoding(parts, seniority, plan);
+            GenerationParts.Part<LlmMultipleChoiceSet> stories = parts.start("stories",
+                    () -> writeGroup(seniority, plan, Group.STORY));
+            GenerationParts.Part<LlmMultipleChoiceSet> code = parts.start("code",
+                    () -> writeGroup(seniority, plan, Group.CODE));
+            GenerationParts.Part<LlmMultipleChoiceSet> concepts = parts.start("concepts",
+                    () -> writeGroup(seniority, plan, Group.CONCEPT));
+            // A failure of the coding part also ends this wait.
+            parts.awaitAll(stories, code, concepts);
+            // Fixed order, never the order the calls finished in.
+            MultipleChoiceSet questions = MultipleChoiceSet.of(new LlmMultipleChoiceSet(
+                    stories.get().storyQuestions(), code.get().codeQuestions(), concepts.get().conceptQuestions()));
+
+            // Only this thread reports stages; the coding part is checked at every stage boundary.
+            GenerationProgress checked = stage -> {
+                parts.failIfAnyFailed();
+                progress.stage(stage);
+            };
+            improve(seniority, plan, questions, checked);
+            List<GeneratedAssessment.MultipleChoiceQuestion> multipleChoice =
+                    shuffleOptions(withoutRealNames(questions.mixed()));
+
+            // Normally already finished, so these two stages flash by.
+            checked.stage(GenerationStage.WRITING_CODING);
+            coding.awaitWritten();
+            checked.stage(GenerationStage.TESTING_CODING);
+            return new GeneratedAssessment(multipleChoice, coding.get());
+        }
+    }
+
+    /** What a group's first call writes and how many tokens it may use (the groups differ in length). */
+    static int groupTokens(Group group, int questions) {
+        int perQuestion = switch (group) {
+            case STORY -> STORY_TOKENS_PER_QUESTION;
+            case CODE -> CODE_TOKENS_PER_QUESTION;
+            case CONCEPT -> CONCEPT_TOKENS_PER_QUESTION;
+        };
+        return TOKENS_OVERHEAD + perQuestion * questions;
+    }
+
+    /** One of the three parallel first calls; runs on a worker thread and never reports progress. */
+    private LlmMultipleChoiceSet writeGroup(Seniority seniority, QuestionPlan plan, Group group) {
+        int stories = group == Group.STORY ? AssessmentSchema.STORY_QUESTIONS : 0;
+        int code = group == Group.CODE ? AssessmentSchema.CODE_QUESTIONS : 0;
+        int concepts = group == Group.CONCEPT ? AssessmentSchema.CONCEPT_QUESTIONS : 0;
+        int size = stories + code + concepts;
+        List<Integer> indexes = IntStream.range(0, size).boxed().toList();
+        String planText = plan.describeMultipleChoice(group == Group.STORY ? indexes : List.of(),
+                group == Group.CODE ? indexes : List.of(), group == Group.CONCEPT ? indexes : List.of());
+        String schemaName = switch (group) {
+            case STORY -> "multiple_choice_stories";
+            case CODE -> "multiple_choice_code";
+            case CONCEPT -> "multiple_choice_concepts";
+        };
         LlmMultipleChoiceSet output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
-                multipleChoicePrompt(seniority, AssessmentSchema.STORY_QUESTIONS, AssessmentSchema.CODE_QUESTIONS,
-                        AssessmentSchema.CONCEPT_QUESTIONS, plan.describeMultipleChoice(), ""),
-                "multiple_choice", AssessmentSchema.multipleChoice(AssessmentSchema.STORY_QUESTIONS,
-                        AssessmentSchema.CODE_QUESTIONS, AssessmentSchema.CONCEPT_QUESTIONS),
-                multipleChoiceTokens(AssessmentSchema.STORY_QUESTIONS + AssessmentSchema.CODE_QUESTIONS
-                        + AssessmentSchema.CONCEPT_QUESTIONS)), LlmMultipleChoiceSet.class);
+                multipleChoicePrompt(seniority, stories, code, concepts, planText, ""), schemaName,
+                AssessmentSchema.multipleChoice(stories, code, concepts), groupTokens(group, size)),
+                LlmMultipleChoiceSet.class);
         // The schema should already guarantee this; checked anyway in case the server ignores response_format.
-        if (!hasSize(output.storyQuestions(), AssessmentSchema.STORY_QUESTIONS)
-                || !hasSize(output.codeQuestions(), AssessmentSchema.CODE_QUESTIONS)
-                || !hasSize(output.conceptQuestions(), AssessmentSchema.CONCEPT_QUESTIONS)) {
+        boolean complete = switch (group) {
+            case STORY -> hasSize(output.storyQuestions(), size);
+            case CODE -> hasSize(output.codeQuestions(), size);
+            case CONCEPT -> hasSize(output.conceptQuestions(), size);
+        };
+        if (!complete) {
             throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
         }
-        MultipleChoiceSet questions = MultipleChoiceSet.of(output);
-        improve(seniority, plan, questions, progress);
+        return output;
+    }
 
-        return new GeneratedAssessment(shuffleOptions(withoutRealNames(questions.mixed())),
-                writeCoding(seniority, plan, progress));
+    /** The coding questions, written and tested beside the multiple-choice calls. */
+    private record CodingPart(GenerationParts parts, GenerationParts.Part<List<GeneratedAssessment.CodingQuestion>> part,
+                              CountDownLatch written) {
+
+        /** Waits until the model's answer is written and checked (the reference runs may still be going). */
+        void awaitWritten() {
+            try {
+                written.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new GenerationCancelledException();
+            }
+            parts.failIfAnyFailed();
+        }
+
+        List<GeneratedAssessment.CodingQuestion> get() {
+            parts.awaitAll(part);
+            return part.get();
+        }
+    }
+
+    private CodingPart startCoding(GenerationParts parts, Seniority seniority, QuestionPlan plan) {
+        CountDownLatch written = new CountDownLatch(1);
+        return new CodingPart(parts, parts.start("coding", () -> writeCoding(seniority, plan, written)), written);
     }
 
     /** The questions with every real company, app or brand the model still wrote replaced (see {@link RealNames}). */
@@ -327,26 +439,34 @@ public class AssessmentGenerator {
         }
     }
 
+    /**
+     * Runs on a worker thread and never reports progress. {@code written} is released as soon as the model's answer
+     * is checked (also when that fails), so the job thread never waits for a part that has already given up.
+     */
     private List<GeneratedAssessment.CodingQuestion> writeCoding(Seniority seniority, QuestionPlan plan,
-                                                                 GenerationProgress progress) {
-        progress.stage(GenerationStage.WRITING_CODING);
-        LlmCodingSet output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
-                codingPrompt(seniority, plan), "coding", AssessmentSchema.coding(AssessmentSchema.CODING_QUESTIONS),
-                MAX_CODING_TOKENS),
-                LlmCodingSet.class);
-        if (!hasSize(output.codingQuestions(), AssessmentSchema.CODING_QUESTIONS)
-                || output.codingQuestions().stream().anyMatch(q -> q == null)) {
-            throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
-        }
-        // Coding questions are not rewritten: one that breaks the length limits fails the assessment.
-        for (LlmCodingQuestion q : output.codingQuestions()) {
-            List<String> tooLong = codingLengthProblems(q);
-            if (!tooLong.isEmpty()) {
-                log.warn("A coding question breaks the length limits: {}", String.join("; ", tooLong));
-                throw new AssessmentGenerationException("The model returned a malformed question. Please try again.");
+                                                                 CountDownLatch written) {
+        LlmCodingSet output;
+        try {
+            output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
+                    codingPrompt(seniority, plan), "coding", AssessmentSchema.coding(AssessmentSchema.CODING_QUESTIONS),
+                    MAX_CODING_TOKENS),
+                    LlmCodingSet.class);
+            if (!hasSize(output.codingQuestions(), AssessmentSchema.CODING_QUESTIONS)
+                    || output.codingQuestions().stream().anyMatch(q -> q == null)) {
+                throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
             }
+            // Coding questions are not rewritten: one that breaks the length limits fails the assessment.
+            for (LlmCodingQuestion q : output.codingQuestions()) {
+                List<String> tooLong = codingLengthProblems(q);
+                if (!tooLong.isEmpty()) {
+                    log.warn("A coding question breaks the length limits: {}", String.join("; ", tooLong));
+                    throw new AssessmentGenerationException(
+                            "The model returned a malformed question. Please try again.");
+                }
+            }
+        } finally {
+            written.countDown();
         }
-        progress.stage(GenerationStage.TESTING_CODING);
         List<GeneratedAssessment.CodingQuestion> coding = new ArrayList<>();
         for (int i = 0; i < AssessmentSchema.CODING_QUESTIONS; i++) {
             coding.add(toCodingQuestion(output.codingQuestions().get(i), plan.codingQuestions().get(i).difficulty()));

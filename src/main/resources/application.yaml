@@ -21,8 +21,8 @@ server:
   port: 8090
 
 assessment:
-  # Time limits are the limits in Seniority.java (15 min multiple choice and 20 min for each of the two coding
-  # questions: 55 in total) times this factor, rounded to whole minutes. Lower it only to keep test runs short.
+  # Time limits are the limits in Seniority.java (20 min multiple choice and 20 min for each of the two coding
+  # questions: 60 in total) times this factor, rounded to whole minutes. Lower it only to keep test runs short.
   time-scale: 1.0
   review:
     # After writing the multiple-choice questions, the model solves them blind and the ones it flags (wrong intended
@@ -34,8 +34,16 @@ llm:
   # go to Anthropic through it and count against that account. Change it if `claude` is not on the PATH.
   command: ${LLM_COMMAND:claude}
   model: ${LLM_MODEL:claude-sonnet-5-5}
-  # How long to wait for one answer before the CLI process is killed. Writing a full assessment can take a few minutes.
-  read-timeout: PT6M
+  # How long one call may run before the CLI process is killed: read-timeout plus read-timeout-per-1000-tokens for
+  # every 1000 output tokens the call may write (a 7000-token call gets 5 + 7 = 12 min), at most max-read-timeout.
+  # A call that times out is tried once more before generation fails.
+  read-timeout: PT5M
+  read-timeout-per-1000-tokens: PT1M
+  max-read-timeout: PT25M
+  # How many `claude` processes may run at once. A generation uses up to 4 (3 multiple-choice writers and the coding
+  # writer) so it finishes sooner; grading shares the same slots. 1 gives back one call at a time: it still works,
+  # only slower. Lower it if you hit rate limits (429) or run short of memory.
+  max-concurrent: ${LLM_MAX_CONCURRENT:4}
 
 code-runner:
   docker:

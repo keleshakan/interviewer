@@ -105,7 +105,8 @@ class QuestionReviewerTest {
 
     static final class FakeLlm extends LlmClient {
 
-        final List<Prompt> prompts = new ArrayList<>();
+        /** Called from several generation threads. */
+        final List<Prompt> prompts = new java.util.concurrent.CopyOnWriteArrayList<>();
         private final Function<Prompt, Object> answer;
 
         FakeLlm(Function<Prompt, Object> answer) {

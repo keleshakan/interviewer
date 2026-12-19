@@ -20,6 +20,36 @@ class AnswerTokenLimitsTest {
     }
 
     @Test
+    void eachGroupCallIsSmallerThanTheOldSingleCallAndStoriesAreTheLargest() {
+        int stories = AssessmentGenerator.groupTokens(AssessmentGenerator.Group.STORY, AssessmentSchema.STORY_QUESTIONS);
+        int code = AssessmentGenerator.groupTokens(AssessmentGenerator.Group.CODE, AssessmentSchema.CODE_QUESTIONS);
+        int concepts = AssessmentGenerator.groupTokens(AssessmentGenerator.Group.CONCEPT,
+                AssessmentSchema.CONCEPT_QUESTIONS);
+
+        assertThat(stories).isEqualTo(7000).isGreaterThan(code).isLessThan(AssessmentGenerator.multipleChoiceTokens(10));
+        assertThat(code).isEqualTo(6400).isGreaterThan(concepts);
+        assertThat(concepts).isEqualTo(5000);
+    }
+
+    @Test
+    void everyGroupCallFitsLongQuestions() {
+        assertThat(AssessmentGenerator.groupTokens(AssessmentGenerator.Group.STORY, AssessmentSchema.STORY_QUESTIONS))
+                .isGreaterThanOrEqualTo(AssessmentSchema.STORY_QUESTIONS * LONG_QUESTION_TOKENS);
+        assertThat(AssessmentGenerator.groupTokens(AssessmentGenerator.Group.CODE, AssessmentSchema.CODE_QUESTIONS))
+                .isGreaterThanOrEqualTo(AssessmentSchema.CODE_QUESTIONS * LONG_QUESTION_TOKENS);
+        assertThat(AssessmentGenerator.groupTokens(AssessmentGenerator.Group.CONCEPT,
+                AssessmentSchema.CONCEPT_QUESTIONS))
+                .isGreaterThanOrEqualTo(AssessmentSchema.CONCEPT_QUESTIONS * LONG_QUESTION_TOKENS);
+    }
+
+    @Test
+    void theRetryOfEveryGroupStaysWithinTheCap() {
+        for (AssessmentGenerator.Group group : AssessmentGenerator.Group.values()) {
+            assertThat(AssessmentGenerator.groupTokens(group, 4) * 2).isLessThanOrEqualTo(LlmClient.MAX_RETRY_TOKENS);
+        }
+    }
+
+    @Test
     void aRewriteOfOneQuestionStillHasRoomForOneLongQuestion() {
         assertThat(AssessmentGenerator.multipleChoiceTokens(1)).isGreaterThanOrEqualTo(LONG_QUESTION_TOKENS);
     }
