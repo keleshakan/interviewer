@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class QuestionPlanTest {
 
@@ -135,7 +136,7 @@ class QuestionPlanTest {
                 for (QuestionPlan.CodingPlan plan : coding) {
                     assertThat(plan.difficulty()).isEqualTo(CodingPatterns.difficulty(level));
                     assertThat(CodingPatterns.forLevel(level)).contains(plan.pattern());
-                    patterns.add(plan.pattern());
+                    patterns.add(plan.pattern().name());
                 }
             }
             assertThat(patterns).hasSizeGreaterThan(3);
@@ -171,7 +172,8 @@ class QuestionPlanTest {
         String text = plan.describe();
 
         StoryQuestion story = plan.storyQuestions().getFirst();
-        assertThat(text).contains("storyQuestions, in this order:\n1. Topic: " + story.topic() + ". Kind: "
+        assertThat(text).contains("storyQuestions, in this order:\n1. Topic: " + story.topic() + "."
+                + TopicGuides.of(story.topic()).map(g -> " Cover: " + g).orElse("") + " Kind: "
                 + story.kind().name() + ": " + story.kind().instruction() + ". Setting: " + story.story().setting()
                 + " called " + story.story().company() + ". Your role: " + story.story().role());
         CodeQuestion code = plan.codeQuestions().getFirst();
@@ -179,14 +181,188 @@ class QuestionPlanTest {
                 + code.kind().name() + ": " + code.kind().instruction() + ". The snippet is built around: "
                 + code.theme() + ".");
         ConceptQuestion concept = plan.conceptQuestions().getFirst();
-        assertThat(text).contains("conceptQuestions, in this order:\n1. Topic: " + concept.topic()
-                + ". Kind: " + concept.kind().name() + ": " + concept.kind().instruction() + ".");
+        assertThat(text).contains("conceptQuestions, in this order:\n1. Topic: " + concept.topic() + "."
+                + TopicGuides.of(concept.topic()).map(g -> " Cover: " + g).orElse("") + " Kind: " + concept.kind().name() + ": " + concept.kind().instruction() + ".");
         List<QuestionPlan.CodingPlan> coding = plan.codingQuestions();
         assertThat(text).contains("codingQuestions, in this order:\n1. An original " + coding.get(0).difficulty()
-                + " LeetCode-style problem whose solution uses " + coding.get(0).pattern() + ".\n2. An original "
+                + " LeetCode-style problem whose solution uses " + coding.get(0).pattern().description() + ".\n2. An original "
                 + coding.get(1).difficulty() + " LeetCode-style problem whose solution uses "
-                + coding.get(1).pattern() + ".");
+                + coding.get(1).pattern().description() + ".");
         assertThat(text).doesNotContain("classic");
         assertThat(text).doesNotContain("You are");
+    }
+
+    // --- plans around topics the question bank already supplies ---
+
+    private static List<String> topicsOf(QuestionPlan plan) {
+        return Stream.of(
+                plan.storyQuestions().stream().map(StoryQuestion::topic),
+                plan.codeQuestions().stream().map(CodeQuestion::topic),
+                plan.conceptQuestions().stream().map(ConceptQuestion::topic)).flatMap(s -> s).toList();
+    }
+
+    @ParameterizedTest
+    @EnumSource(Seniority.class)
+    void reservedTopicsNeverAppearAndTheOthersStayDifferent(Seniority level) {
+        Set<String> reserved = Set.of("Concurrency", "Collections", "Testing");
+        for (long seed = 0; seed < 100; seed++) {
+            QuestionPlan plan = QuestionPlan.random(level, new Random(seed), reserved,
+                    Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT, AssessmentPart.CODING));
+
+            assertThat(plan.storyQuestions()).isEmpty();
+            assertThat(plan.codeQuestions()).hasSize(AssessmentSchema.CODE_QUESTIONS);
+            assertThat(plan.conceptQuestions()).hasSize(AssessmentSchema.CONCEPT_QUESTIONS);
+            assertThat(plan.codingQuestions()).hasSize(AssessmentSchema.CODING_QUESTIONS);
+            assertThat(topicsOf(plan)).hasSize(7).doesNotHaveDuplicates().doesNotContainAnyElementsOf(reserved);
+            assertThat(plan.codingQuestions()).extracting(q -> q.pattern().name()).doesNotHaveDuplicates();
+        }
+    }
+
+    @Test
+    void aGroupThatIsNotLiveIsLeftOutOfThePlan() {
+        QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(3), Set.of("Exceptions"),
+                Set.of(AssessmentPart.STORY));
+
+        assertThat(plan.storyQuestions()).hasSize(AssessmentSchema.STORY_QUESTIONS);
+        assertThat(plan.codeQuestions()).isEmpty();
+        assertThat(plan.conceptQuestions()).isEmpty();
+        assertThat(plan.codingQuestions()).isEmpty();
+        assertThat(plan.describe()).doesNotContain("Topic: Exceptions").doesNotContain("LeetCode")
+                .doesNotContain("codeQuestions");
+    }
+
+    @Test
+    void anImpossibleReservationThrows() {
+        // Nine topics are left, the ten questions of the whole assessment need ten.
+        Set<String> reserved = Set.copyOf(AssessmentSchema.TOPICS.subList(0, 5));
+
+        assertThatThrownBy(() -> QuestionPlan.random(Seniority.MID, new Random(1), reserved))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> QuestionPlan.random(Seniority.MID, new Random(1), reserved,
+                Set.of(AssessmentPart.STORY, AssessmentPart.CODE, AssessmentPart.CONCEPT)))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void anEmptyReservationGivesTheSamePlanAsTheOldOverload() {
+        for (long seed = 0; seed < 20; seed++) {
+            assertThat(QuestionPlan.random(Seniority.SENIOR, new Random(seed), Set.of()))
+                    .isEqualTo(QuestionPlan.random(Seniority.SENIOR, new Random(seed)));
+        }
+    }
+
+    @Test
+    void canPlanCountsTopicsAndCodeThemes() {
+        Set<AssessmentPart> all = AssessmentPart.all();
+
+        assertThat(QuestionPlan.canPlan(Seniority.MID, Set.of(), all)).isTrue();
+        // Three reserved topics leave eleven: all three groups (ten questions) fit.
+        Set<String> three = Set.of("Concurrency", "Collections", "Testing");
+        assertThat(QuestionPlan.canPlan(Seniority.MID, three, Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT)))
+                .isTrue();
+        assertThat(QuestionPlan.canPlan(Seniority.MID, three, all)).isTrue();
+        // Five reserved topics leave nine: the code and concept groups (seven questions) fit, all three groups
+        // (ten) do not.
+        Set<String> five = Set.copyOf(AssessmentSchema.TOPICS.subList(0, 5));
+        assertThat(QuestionPlan.canPlan(Seniority.MID, five, Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT)))
+                .isTrue();
+        assertThat(QuestionPlan.canPlan(Seniority.MID, five, all)).isFalse();
+        // Coding questions need no topic.
+        assertThat(QuestionPlan.canPlan(Seniority.MID, Set.copyOf(AssessmentSchema.TOPICS),
+                Set.of(AssessmentPart.CODING))).isTrue();
+        // Junior code themes cover seven topics; with five of them taken only two are left for three code questions.
+        Set<String> themed = Set.of("Java Language", "Exceptions", "Collections", "Web & REST APIs", "Testing");
+        assertThat(QuestionPlan.canPlan(Seniority.JUNIOR, themed, Set.of(AssessmentPart.CODE))).isFalse();
+        assertThat(QuestionPlan.canPlan(Seniority.JUNIOR, themed, Set.of(AssessmentPart.CONCEPT))).isTrue();
+    }
+
+    private static final List<String> NEW_TOPICS = List.of("Security", "Messaging & Distributed Systems",
+            "Build & DevOps");
+
+    @Test
+    void newTopicsAreNeverInTheCodeGroupButCanBeInStoriesAndConcepts() {
+        for (Seniority level : Seniority.values()) {
+            Set<String> storyTopics = new HashSet<>();
+            Set<String> conceptTopics = new HashSet<>();
+            for (long seed = 0; seed <= 300; seed++) {
+                QuestionPlan plan = QuestionPlan.random(level, new Random(seed));
+                assertThat(plan.codeQuestions()).extracting(CodeQuestion::topic).doesNotContainAnyElementsOf(NEW_TOPICS);
+                assertThat(plan.codingQuestions()).hasSize(AssessmentSchema.CODING_QUESTIONS);
+                plan.storyQuestions().forEach(q -> storyTopics.add(q.topic()));
+                plan.conceptQuestions().forEach(q -> conceptTopics.add(q.topic()));
+            }
+            assertThat(storyTopics).containsAll(NEW_TOPICS);
+            assertThat(conceptTopics).containsAll(NEW_TOPICS);
+        }
+    }
+
+    @Test
+    void newTopicsHaveNoCodeTheme() {
+        assertThat(AssessmentSchema.TOPICS).hasSize(14).containsAll(NEW_TOPICS);
+        for (Seniority level : Seniority.values()) {
+            assertThat(CodeThemes.forLevel(level)).extracting(CodeTheme::topic).doesNotContainAnyElementsOf(NEW_TOPICS);
+        }
+    }
+
+    @Test
+    void planWithReservedTopicsStaysFeasible() {
+        // Only Spring & Hibernate, System Design and the three new topics are free.
+        Set<String> reserved = new HashSet<>(AssessmentSchema.TOPICS);
+        reserved.removeAll(NEW_TOPICS);
+        reserved.removeAll(Set.of("Spring & Hibernate", "System Design"));
+        Set<String> free = new HashSet<>(AssessmentSchema.TOPICS);
+        free.removeAll(reserved);
+
+        for (Seniority level : Seniority.values()) {
+            assertThat(QuestionPlan.canPlan(level, reserved, Set.of(AssessmentPart.STORY))).isTrue();
+            assertThat(QuestionPlan.canPlan(level, reserved, Set.of(AssessmentPart.CODE))).isFalse();
+            for (long seed = 0; seed < 50; seed++) {
+                QuestionPlan plan = QuestionPlan.random(level, new Random(seed), reserved, Set.of(AssessmentPart.STORY));
+                assertThat(plan.storyQuestions()).hasSize(AssessmentSchema.STORY_QUESTIONS)
+                        .extracting(StoryQuestion::topic).doesNotHaveDuplicates().isSubsetOf(free);
+            }
+        }
+    }
+
+    @Test
+    void topicGuidesExistOnlyForTheNewTopicsAndAreShort() {
+        assertThat(TopicGuides.topics()).containsExactlyInAnyOrderElementsOf(NEW_TOPICS)
+                .isSubsetOf(AssessmentSchema.TOPICS);
+        for (String topic : NEW_TOPICS) {
+            assertThat(TopicGuides.of(topic)).isPresent();
+            assertThat(TopicGuides.of(topic).orElseThrow().length()).isLessThan(500);
+        }
+        assertThat(TopicGuides.of("Java Language")).isEmpty();
+    }
+
+    @Test
+    void theGuideIsInStoryAndConceptLinesOnly() {
+        Seniority level = Seniority.MID;
+        boolean sawStory = false;
+        boolean sawConcept = false;
+        for (long seed = 0; seed <= 300; seed++) {
+            QuestionPlan plan = QuestionPlan.random(level, new Random(seed));
+            String text = plan.describeMultipleChoice();
+            assertThat(text.lines().filter(l -> l.contains("The snippet is built around")))
+                    .noneMatch(l -> l.contains(" Cover: "));
+            for (StoryQuestion q : plan.storyQuestions()) {
+                if (NEW_TOPICS.contains(q.topic())) {
+                    assertThat(text).contains("Topic: " + q.topic() + ". Cover: " + TopicGuides.of(q.topic()).orElseThrow()
+                            + " Kind: " + q.kind().name());
+                    sawStory = true;
+                }
+            }
+            for (ConceptQuestion q : plan.conceptQuestions()) {
+                if (NEW_TOPICS.contains(q.topic())) {
+                    assertThat(text).contains("Topic: " + q.topic() + ". Cover: ");
+                    sawConcept = true;
+                }
+            }
+            for (CodeQuestion q : plan.codeQuestions()) {
+                assertThat(text).doesNotContain("Topic: " + q.topic() + ". Cover: ");
+            }
+        }
+        assertThat(sawStory).isTrue();
+        assertThat(sawConcept).isTrue();
     }
 }

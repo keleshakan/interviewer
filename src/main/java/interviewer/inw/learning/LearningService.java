@@ -8,6 +8,7 @@ import interviewer.inw.user.User;
 import interviewer.inw.user.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.Comparator;
@@ -26,6 +27,7 @@ public class LearningService {
     private final AssessmentResultRepository resultRepository;
     private final QuestionAttemptRepository attemptRepository;
     private final UserRepository userRepository;
+    private final JsonMapper json = JsonMapper.builder().build();
 
     public LearningService(AssessmentResultRepository resultRepository, QuestionAttemptRepository attemptRepository,
                            UserRepository userRepository) {
@@ -39,13 +41,16 @@ public class LearningService {
      * evaluations for background grading.
      *
      * @param codingAnswers the answers to the coding questions, in order
+     * @param codingQuestions the same questions, in the same order: their problem text and reference solution are
+     *                        kept for the solution panel, never the harness or tests. A missing one leaves null columns.
      * @param timeUsed seconds spent in each section
      * @param focusLoss how often and how long the candidate left the page
      * @return the id of the saved result
      */
     @Transactional
     public Long record(String username, Seniority seniority, List<GradedQuestion> graded,
-                       List<String> codingAnswers, SectionSeconds timeUsed, FocusLoss focusLoss) {
+                       List<String> codingAnswers, List<GeneratedAssessment.CodingQuestion> codingQuestions,
+                       SectionSeconds timeUsed, FocusLoss focusLoss) {
         User user = findUser(username);
         int correct = (int) graded.stream().filter(GradedQuestion::correct).count();
         AssessmentResult result = new AssessmentResult(user, seniority, correct, graded.size(), Instant.now());
@@ -58,7 +63,11 @@ public class LearningService {
                     optionText(q, g.answer()), q.options().get(q.correctOptionIndex()), g.correct(), q.explanation()));
         }
         for (int i = 0; i < codingAnswers.size(); i++) {
-            result.addEvaluation(new AnswerEvaluation(AssessmentPoints.codingType(i), codingAnswers.get(i)));
+            AnswerEvaluation evaluation = new AnswerEvaluation(AssessmentPoints.codingType(i), codingAnswers.get(i));
+            if (i < codingQuestions.size() && codingQuestions.get(i) != null) {
+                snapshot(evaluation, codingQuestions.get(i));
+            }
+            result.addEvaluation(evaluation);
         }
         return resultRepository.save(result).getId();
     }
@@ -87,6 +96,18 @@ public class LearningService {
 
         return new LearningOverview(assessmentCount, attempts.size(), correctCount, averagePoints, totals.size(),
                 attempts.isEmpty() ? null : summaryText(topics), topics);
+    }
+
+    private void snapshot(AnswerEvaluation evaluation, GeneratedAssessment.CodingQuestion q) {
+        ProblemSnapshot problem = new ProblemSnapshot(q.title(), q.difficulty(), q.description(),
+                q.examples() == null ? List.of() : q.examples(), q.constraints());
+        evaluation.attachSolution(json.writeValueAsString(problem), q.referenceSolution(),
+                q.testCases() != null && !q.testCases().isEmpty());
+    }
+
+    /** The public part of a coding question. A separate record, so the harness and tests cannot be added by mistake. */
+    private record ProblemSnapshot(String title, String difficulty, String description,
+                                   List<GeneratedAssessment.Example> examples, String constraints) {
     }
 
     private User findUser(String username) {

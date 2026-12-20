@@ -6,7 +6,9 @@ import java.util.Map;
 /**
  * What each code question's snippet is about, per level. {@link QuestionPlan} gives every code question a different
  * theme, so the difficulty comes from a concrete, level-appropriate pitfall instead of whatever the model thinks of
- * first (which tends to be easy). Topics must be names from {@link AssessmentSchema#TOPICS}.
+ * first (which tends to be easy). Topics must be names from {@link AssessmentSchema#TOPICS}. A topic without a
+ * theme (System Design, Security, Messaging & Distributed Systems, Build & DevOps) never gets a code question: its
+ * snippets could not run in {@code CodeRunner}, so the answer key could not be proven.
  */
 final class CodeThemes {
 

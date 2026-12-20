@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -33,9 +34,9 @@ class GenerationControllerTest {
     @Test
     void aNewJobIsAcceptedAndRememberedInTheSession() {
         GenerationStatus status = status("job-1", Seniority.MID);
-        when(jobs.start(Seniority.MID, null)).thenReturn(new Start(Outcome.CREATED, status));
+        when(jobs.start(Seniority.MID, "alice", null)).thenReturn(new Start(Outcome.CREATED, status));
 
-        ResponseEntity<?> response = controller.start("mid", session);
+        ResponseEntity<?> response = controller.start("mid", session, () -> "alice");
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
         assertThat(response.getBody()).isEqualTo(status);
@@ -43,12 +44,43 @@ class GenerationControllerTest {
     }
 
     @Test
+    void aJobBuiltFromTheBankIsAcceptedAlreadyDoneWithSourceBank() {
+        GenerationJob job = new GenerationJob("job-b", Seniority.SENIOR, GenerationJob.Source.GENERATED, "alice", NOW);
+        job.completed(new GeneratedAssessment(List.of(), List.of()), List.of(new QuestionRef("MC", 7)),
+                GenerationJob.Source.BANK, NOW);
+        GenerationStatus status = job.view(NOW, null, null, false);
+        when(jobs.start(Seniority.SENIOR, "alice", null)).thenReturn(new Start(Outcome.CREATED, status));
+
+        ResponseEntity<?> response = controller.start("senior", session, () -> "alice");
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        JsonNode json = JsonMapper.builder().build().valueToTree(response.getBody());
+        assertThat(json.path("status").asString()).isEqualTo("DONE");
+        assertThat(json.path("source").asString()).isEqualTo("BANK");
+        assertThat(json.path("elapsedSeconds").asLong()).isZero();
+        assertThat(json.path("stages")).allSatisfy(stage -> assertThat(stage.path("state").asString())
+                .isEqualTo("skipped"));
+        assertThat(json.path("stageLabel").isNull()).isTrue();
+        assertThat(json.toString()).doesNotContain("refs").doesNotContain("bankId");
+        assertThat(session.getAttribute(GenerationController.SESSION_KEY)).isEqualTo("job-b");
+    }
+
+    @Test
+    void aMissingPrincipalMeansNoUserName() {
+        GenerationStatus status = status("job-1", Seniority.MID);
+        when(jobs.start(Seniority.MID, null, null)).thenReturn(new Start(Outcome.CREATED, status));
+
+        assertThat(controller.start("mid", session, null).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        verify(jobs).start(Seniority.MID, null, null);
+    }
+
+    @Test
     void theSessionsJobOfTheSameLevelIsResumed() {
         session.setAttribute(GenerationController.SESSION_KEY, "job-1");
         GenerationStatus status = status("job-1", Seniority.MID);
-        when(jobs.start(Seniority.MID, "job-1")).thenReturn(new Start(Outcome.RESUMED, status));
+        when(jobs.start(Seniority.MID, null, "job-1")).thenReturn(new Start(Outcome.RESUMED, status));
 
-        ResponseEntity<?> response = controller.start("mid", session);
+        ResponseEntity<?> response = controller.start("mid", session, null);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).isEqualTo(status);
@@ -57,10 +89,10 @@ class GenerationControllerTest {
     @Test
     void anotherLevelInProgressIsAConflictNamingThatLevel() {
         session.setAttribute(GenerationController.SESSION_KEY, "job-1");
-        when(jobs.start(Seniority.JUNIOR, "job-1"))
+        when(jobs.start(Seniority.JUNIOR, null, "job-1"))
                 .thenReturn(new Start(Outcome.OTHER_LEVEL_ACTIVE, status("job-1", Seniority.SENIOR)));
 
-        ResponseEntity<?> response = controller.start("junior", session);
+        ResponseEntity<?> response = controller.start("junior", session, null);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(response.getBody()).isEqualTo(Map.of("message",
@@ -70,16 +102,16 @@ class GenerationControllerTest {
 
     @Test
     void anUnknownLevelIsABadRequest() {
-        assertThat(controller.start("expert", session).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        verify(jobs, never()).start(any(), any());
+        assertThat(controller.start("expert", session, null).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        verify(jobs, never()).start(any(), any(), any());
     }
 
     @Test
     void claudeDownIsABadGateway() {
         LlmException down = new LlmException("Cannot reach the Claude API.");
-        when(jobs.start(Seniority.MID, null)).thenThrow(down);
+        when(jobs.start(Seniority.MID, null, null)).thenThrow(down);
 
-        assertThatThrownBy(() -> controller.start("mid", session)).isSameAs(down);
+        assertThatThrownBy(() -> controller.start("mid", session, null)).isSameAs(down);
         ResponseEntity<?> response = controller.handleLlmError(down);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
         assertThat(response.getBody()).isEqualTo(Map.of("message", down.getMessage()));
@@ -88,9 +120,9 @@ class GenerationControllerTest {
 
     @Test
     void aFullQueueIsServiceUnavailable() {
-        when(jobs.start(Seniority.MID, null)).thenReturn(new Start(Outcome.QUEUE_FULL, null));
+        when(jobs.start(Seniority.MID, null, null)).thenReturn(new Start(Outcome.QUEUE_FULL, null));
 
-        ResponseEntity<?> response = controller.start("mid", session);
+        ResponseEntity<?> response = controller.start("mid", session, null);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(response.getBody()).isEqualTo(Map.of("message",

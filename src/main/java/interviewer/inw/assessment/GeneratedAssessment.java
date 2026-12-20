@@ -1,6 +1,7 @@
 package interviewer.inw.assessment;
 
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -11,6 +12,27 @@ public record GeneratedAssessment(
         List<MultipleChoiceQuestion> multipleChoiceQuestions,
         List<CodingQuestion> codingQuestions
 ) implements Serializable {
+
+    /**
+     * The order the candidate sees the ten multiple-choice questions in, the same for generated and bank-built
+     * assessments: code, story, concept, story, code, story, concept, code, concept, concept.
+     */
+    public static <T> List<T> interleave(List<T> stories, List<T> code, List<T> concepts) {
+        return alternate(alternate(code, concepts), stories);
+    }
+
+    private static <T> List<T> alternate(List<T> first, List<T> second) {
+        List<T> mixed = new ArrayList<>();
+        for (int i = 0; i < Math.max(first.size(), second.size()); i++) {
+            if (i < first.size()) {
+                mixed.add(first.get(i));
+            }
+            if (i < second.size()) {
+                mixed.add(second.get(i));
+            }
+        }
+        return mixed;
+    }
 
     /**
      * {@code scenario} (the story) and {@code code} (a code snippet) are null when the question has none.

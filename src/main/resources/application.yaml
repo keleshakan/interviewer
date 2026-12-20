@@ -15,6 +15,14 @@ spring:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
     show-sql: false
+  web:
+    resources:
+      cache:
+        # No build step, so JS and CSS change without a version in the URL: the browser must ask the server
+        # every time (a 304 when unchanged) instead of guessing from Last-Modified and showing old files.
+        cachecontrol:
+          no-cache: true
+          must-revalidate: true
 
 server:
   # HTTP port of the app (also used by the CORS list in SecurityConfig and the README).
@@ -24,6 +32,11 @@ assessment:
   # Time limits are the limits in Seniority.java (20 min multiple choice and 20 min for each of the two coding
   # questions: 60 in total) times this factor, rounded to whole minutes. Lower it only to keep test runs short.
   time-scale: 1.0
+  # Build assessments from the question bank (Settings -> Generation fills it) before generating live.
+  use-bank: true
+  bank:
+    # A bank-built assessment may repeat at most this many questions the candidate was already served.
+    max-seen: 3
   review:
     # After writing the multiple-choice questions, the model solves them blind and the ones it flags (wrong intended
     # answer, off-topic options, more than one defensible answer) are rewritten. About one more minute per assessment.
@@ -44,6 +57,33 @@ llm:
   # writer) so it finishes sooner; grading shares the same slots. 1 gives back one call at a time: it still works,
   # only slower. Lower it if you hit rate limits (429) or run short of memory.
   max-concurrent: ${LLM_MAX_CONCURRENT:4}
+  usage:
+    # auto: run the CLI with --output-format stream-json --verbose, which also reports how much of your Claude
+    # subscription is used (rate_limit_event messages). If the CLI sends no result that way, the app falls back to
+    # plain JSON by itself (one extra call, once). off: always use plain json and learn nothing about usage.
+    stream: auto
+    # The windows that count for a usage limit: five_hour (the session) and seven_day (the week).
+    windows: five_hour,seven_day
+    # Used only while the CLI reports no usage: this app's own cost over the last 5 hours divided by this many US
+    # dollars is shown as a usage estimate. It is a guess and cannot see other Claude Code use on the account.
+    # 0 = no estimate; set a dollar figure that corresponds to your 5-hour allowance.
+    estimate-budget-usd-5h: 0
+
+bank:
+  generation:
+    # Lets the Settings page start the question-bank generator. It uses your Claude quota.
+    enabled: true
+    # Stop after the batch that reaches this fraction of the highest watched usage window (see llm.usage.windows).
+    usage-threshold: 0.90
+    # Stop at once, cancelling the running call, at this fraction of usage or when Claude rejects requests.
+    hard-stop: 0.95
+    # A failed batch waits backoff-initial, doubling up to backoff-max; this many failures in a row end the run.
+    max-consecutive-failures: 5
+    # This many successful batches in a row that add no question (all rejected or duplicates) end the run, so a
+    # full bank or a reviewer that flags everything cannot burn your quota forever.
+    max-empty-batches: 10
+    backoff-initial: 30s
+    backoff-max: 5m
 
 code-runner:
   docker:

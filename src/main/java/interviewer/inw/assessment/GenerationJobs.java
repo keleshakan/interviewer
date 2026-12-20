@@ -7,6 +7,7 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
@@ -17,6 +18,7 @@ import java.util.Deque;
 import java.util.EnumMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -71,6 +73,9 @@ public class GenerationJobs {
     private final GradingService gradingService;
     private final Clock clock;
     private final ExecutorService executor;
+    private final QuestionSource questionSource;
+    private final boolean useBank;
+    private final AssessmentBuilder builder;
 
     /** By id, in creation order, which is also the queue order. Guarded by {@code this}. */
     private final Map<String, GenerationJob> jobs = new LinkedHashMap<>();
@@ -81,30 +86,42 @@ public class GenerationJobs {
 
     @Autowired
     public GenerationJobs(AssessmentGenerator generator, LlmClient llmClient, GradingService gradingService,
-                          Clock clock) {
+                          Clock clock, QuestionSource questionSource,
+                          @Value("${assessment.use-bank:true}") boolean useBank) {
         // One daemon thread, so it never blocks shutdown; the bounded queue keeps waiting times reasonable.
         this(generator, llmClient, gradingService, clock, new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(QUEUE_CAPACITY), Thread.ofPlatform().name("generation-", 0).daemon().factory()));
+                new ArrayBlockingQueue<>(QUEUE_CAPACITY), Thread.ofPlatform().name("generation-", 0).daemon().factory()),
+                questionSource, useBank);
     }
 
-    /** With a given executor, so tests control when jobs run. */
+    /** With a given executor, so tests control when jobs run; never uses the bank. */
     GenerationJobs(AssessmentGenerator generator, LlmClient llmClient, GradingService gradingService, Clock clock,
                    ExecutorService executor) {
+        this(generator, llmClient, gradingService, clock, executor, QuestionSource.NONE, false);
+    }
+
+    GenerationJobs(AssessmentGenerator generator, LlmClient llmClient, GradingService gradingService, Clock clock,
+                   ExecutorService executor, QuestionSource questionSource, boolean useBank) {
         this.generator = generator;
         this.llmClient = llmClient;
         this.gradingService = gradingService;
         this.clock = clock;
         this.executor = executor;
+        this.questionSource = questionSource;
+        this.useBank = useBank;
+        this.builder = new AssessmentBuilder(generator, questionSource, useBank);
     }
 
     /**
      * Resumes the session's job ({@code currentJobId}, may be null) when it is of this level and still useful;
-     * refuses when it is an active job of another level; otherwise drops it and queues a new job, after checking
-     * that the claude command is available.
+     * refuses when it is an active job of another level; otherwise drops it. Then, when the question bank can supply
+     * the whole assessment for this user, returns a job that is already DONE (no generation thread, no model call);
+     * else queues a live job, after checking that the claude command is available.
      *
+     * @param username who the assessment is for; null means the bank is not used
      * @throws LlmException when the claude command is missing (nothing is queued)
      */
-    Start start(Seniority level, String currentJobId) {
+    Start start(Seniority level, String username, String currentJobId) {
         synchronized (this) {
             expire();
             GenerationJob current = currentJobId == null ? null : jobs.get(currentJobId);
@@ -120,11 +137,16 @@ public class GenerationJobs {
                 jobs.remove(current.id());
             }
         }
+        // Before the availability check: a bank-built assessment needs no model, so it works when claude is down.
+        Optional<Start> fromBank = startFromBank(level, username);
+        if (fromBank.isPresent()) {
+            return fromBank.get();
+        }
         // Outside the lock: the check is cheap, but keep it out of the lock.
         llmClient.checkAvailable();
 
         GenerationJob job = new GenerationJob(UUID.randomUUID().toString(), level, GenerationJob.Source.GENERATED,
-                clock.instant());
+                username, clock.instant());
         synchronized (this) {
             jobs.put(job.id(), job);
             busy.incrementAndGet();
@@ -140,6 +162,40 @@ public class GenerationJobs {
                 }
             }
             return new Start(Outcome.CREATED, status(job));
+        }
+    }
+
+    /**
+     * Builds the assessment from the bank on the request thread (database reads only). Never throws: any failure of
+     * the bank means the live path runs.
+     */
+    private Optional<Start> startFromBank(Seniority level, String username) {
+        if (!useBank || username == null) {
+            return Optional.empty();
+        }
+        Instant began = clock.instant();
+        Optional<BankPick> pick;
+        try {
+            pick = questionSource.pickFull(level, username);
+        } catch (RuntimeException e) {
+            log.warn("Reading the question bank failed, generating live: {}", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+        if (pick.isEmpty()) {
+            return Optional.empty();
+        }
+        BankPick picked = pick.get();
+        GenerationJob job = new GenerationJob(UUID.randomUUID().toString(), level, GenerationJob.Source.GENERATED,
+                username, began);
+        job.completed(picked.assessment(), picked.refs(), GenerationJob.Source.BANK, clock.instant());
+        synchronized (this) {
+            jobs.put(job.id(), job);
+            log.info("Built a {} assessment from the bank in {} ms ({} multiple-choice and {} coding questions from "
+                            + "the bank, 0 generated, {} served before)", level.value(),
+                    Duration.between(began, clock.instant()).toMillis(),
+                    picked.assessment().multipleChoiceQuestions().size(),
+                    picked.assessment().codingQuestions().size(), picked.seen());
+            return Optional.of(new Start(Outcome.CREATED, status(job)));
         }
     }
 
@@ -182,20 +238,37 @@ public class GenerationJobs {
         return true;
     }
 
-    /** Takes a DONE job's assessment and forgets the job; empty when it is not done (or was already claimed). */
-    synchronized Optional<GeneratedAssessment> claim(String id) {
-        expire();
-        GenerationJob job = id == null ? null : jobs.get(id);
-        if (job == null) {
-            return Optional.empty();
+    /**
+     * Takes a DONE job's assessment and forgets the job; empty when it is not done (or was already claimed). The
+     * bank questions in it count as served from now, because only now do they reach the browser.
+     */
+    Optional<GeneratedAssessment> claim(String id) {
+        GenerationJob job;
+        List<QuestionRef> refs;
+        Optional<GeneratedAssessment> assessment;
+        synchronized (this) {
+            expire();
+            job = id == null ? null : jobs.get(id);
+            if (job == null) {
+                return Optional.empty();
+            }
+            refs = job.refs();
+            assessment = job.take();
+            assessment.ifPresent(a -> jobs.remove(id));
         }
-        Optional<GeneratedAssessment> assessment = job.take();
-        assessment.ifPresent(a -> jobs.remove(id));
+        // Outside the monitor: this is a database write and must not hold up other requests.
+        if (assessment.isPresent() && !refs.isEmpty() && job.username() != null) {
+            try {
+                questionSource.markServed(job.username(), refs);
+            } catch (RuntimeException e) {
+                log.warn("Recording the served bank questions failed: {}", e.getClass().getSimpleName());
+            }
+        }
         return assessment;
     }
 
     /** Jobs waiting for or using the generation thread. */
-    int backlog() {
+    public int backlog() {
         return busy.get();
     }
 
@@ -209,11 +282,16 @@ public class GenerationJobs {
             return; // cancelled while queued; cancel() already counted it out
         }
         try {
-            GeneratedAssessment assessment = generator.generate(job.level(), job::stage);
-            Optional<Duration> took = job.succeed(assessment, clock.instant());
+            AssessmentBuilder.Built built = builder.build(job.level(), job.username(), job::stage, job::source);
+            Optional<Duration> took = job.succeed(built.assessment(), built.refs(), built.source(), clock.instant());
             took.ifPresent(duration -> {
-                recordDuration(job.level(), duration);
-                log.info("Prepared a {} assessment in {} s", job.level().value(), duration.toSeconds());
+                // Only fully live jobs set the pace: bank-built ones (0 s) and hybrids would shorten "usually about
+                // N minutes".
+                if (built.source() == GenerationJob.Source.GENERATED) {
+                    recordDuration(job.level(), duration);
+                }
+                log.info("Prepared a {} assessment in {} s ({} from the bank, rest generated)", job.level().value(),
+                        duration.toSeconds(), built.refs().size());
             });
         } catch (GenerationCancelledException e) {
             job.stopped(clock.instant());

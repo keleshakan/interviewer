@@ -37,7 +37,9 @@ public class EnumCheckConstraints implements InitializingBean {
     static final List<EnumColumn> COLUMNS = List.of(
             new EnumColumn("answer_evaluations", "type", AnswerType.class),
             new EnumColumn("answer_evaluations", "status", GradingStatus.class),
-            new EnumColumn("assessment_results", "seniority", Seniority.class));
+            new EnumColumn("assessment_results", "seniority", Seniority.class),
+            new EnumColumn("bank_mc_questions", "seniority", Seniority.class),
+            new EnumColumn("bank_coding_questions", "seniority", Seniority.class));
 
     private static final Logger log = LoggerFactory.getLogger(EnumCheckConstraints.class);
 

@@ -44,6 +44,17 @@ public class AnswerEvaluation {
 
     private Instant gradedAt;
 
+    // Coding only: a snapshot of the problem and the reference solution for the solution panel, taken when the
+    // result is saved. Nullable: results from before 2026-12-20 have none. Never holds the harness or hidden tests.
+    @Column(columnDefinition = "TEXT")
+    private String problemJson;
+
+    @Column(columnDefinition = "TEXT")
+    private String referenceSolution;
+
+    /** Whether the question had tests, so the reference was run before; null in older results. */
+    private Boolean solutionVerified;
+
     protected AnswerEvaluation() {
     }
 
@@ -68,6 +79,12 @@ public class AnswerEvaluation {
         this.testsPassed = testsPassed;
         this.testsTotal = testsTotal;
         this.qualityScore = qualityScore;
+    }
+
+    public void attachSolution(String problemJson, String referenceSolution, Boolean verified) {
+        this.problemJson = problemJson;
+        this.referenceSolution = referenceSolution;
+        this.solutionVerified = verified;
     }
 
     public void fail() {
@@ -117,5 +134,17 @@ public class AnswerEvaluation {
 
     public Instant getGradedAt() {
         return gradedAt;
+    }
+
+    public String getProblemJson() {
+        return problemJson;
+    }
+
+    public String getReferenceSolution() {
+        return referenceSolution;
+    }
+
+    public Boolean getSolutionVerified() {
+        return solutionVerified;
     }
 }

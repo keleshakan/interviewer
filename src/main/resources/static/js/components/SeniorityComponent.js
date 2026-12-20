@@ -68,7 +68,7 @@ const SeniorityComponent = {
                     <div class="info-section rules">
                         <h3>Before you start</h3>
                         <ul class="rules-list">
-                            <li><strong>Stay on this tab.</strong> While a part is running, the app detects when you
+                            <li v-if="leaveDetectionEnabled"><strong>Stay on this tab.</strong> While a part is running, the app detects when you
                                 switch to another tab, window or application. The first time, you'll see a warning when
                                 you come back. <strong>The second time, the assessment is submitted and finished at
                                 once</strong> with the answers you have given so far.</li>
@@ -80,7 +80,7 @@ const SeniorityComponent = {
                         </ul>
                         <label class="rules-accept">
                             <input type="checkbox" v-model="accepted">
-                            I have read the rules and will stay on this tab until I submit.
+                            I have read the rules and will follow them until I submit.
                         </label>
                     </div>
 
@@ -99,6 +99,9 @@ const SeniorityComponent = {
             levels: SENIORITY_LEVELS,
             selected: null,
             accepted: false,
+            // Leave detection is switched in AssessmentComponent.js (LEAVE_DETECTION_ENABLED, a global defined there,
+            // read here at run time). While it is off, the leave rule is not announced.
+            leaveDetectionEnabled: typeof LEAVE_DETECTION_ENABLED !== 'undefined' && LEAVE_DETECTION_ENABLED,
             timeLimits: null
         };
     },

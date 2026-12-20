@@ -19,11 +19,22 @@ An AI-powered technical assessment platform for Java developers. It generates a 
 - **Live progress while the assessment is prepared** (writing, checking, reviewing, coding questions), with elapsed
   time and a Cancel button. The app checks that the claude command is available before it starts.
 - **60 minutes:** 20 for the multiple-choice questions and 20 for each coding question.
-- **Stay on the page:** leaving the assessment (another tab, window or application) gives one warning; leaving a
-  second time submits and finishes it with the answers given so far.
+- **Stay on the page (currently off):** the page can detect leaving the assessment (another tab, window or application):
+  one warning, then a second leave submits and finishes it. This is switched off for testing (`LEAVE_DETECTION_ENABLED` in
+  `AssessmentComponent.js`).
 - **Points out of 100:** 4 per correct multiple-choice question (40) and up to 30 per coding question.
 - **Automatic grading:** coding answers are run against hidden tests and reviewed by the AI.
+- **Solution panel:** after a coding answer is graded, a "View solution" button on the result page shows the problem, your code and a model-written reference solution (one of many valid approaches).
 - **Learn from Mistakes:** results grouped by topic, weakest topic first.
+- **Topics (14):** Java Language, Collections, Data Structures & Algorithms, Web & REST APIs, Exceptions, Concurrency, JVM & Performance, Testing, Databases & SQL, Spring & Hibernate, System Design, Security, Messaging & Distributed Systems and Build & DevOps. The last four have no code-snippet questions (multiple choice only); coding questions are not tied to a topic.
+- **Question bank:** Settings -> Generation starts a background generator that writes and checks questions and stores
+  them in the database. It stops at 90% of your Claude usage, at a target you set, or when you press Stop, and shows
+  what is in the bank. Tune it with `bank.generation.*` and `llm.usage.*` in `application.yaml`.
+- **Assessments from the bank:** assessments are built from the question bank when it holds enough checked questions the
+  candidate has not seen, so they start at once; when it holds only some groups (story, code, concept or coding
+  questions), those come from the bank and only the missing groups are generated; otherwise everything is generated
+  live as before (`assessment.use-bank`;
+  `assessment.bank.max-seen` limits repeated questions).
 - **Keyboard friendly:** A–D or 1–4 choose an answer and Enter goes on; the code editor keeps indentation and closes
   brackets; Esc then Tab leaves the editor.
 

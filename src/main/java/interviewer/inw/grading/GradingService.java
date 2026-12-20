@@ -14,6 +14,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.EnumMap;
 import java.util.List;
@@ -36,6 +38,8 @@ import static interviewer.inw.llm.JsonSchemas.string;
 public class GradingService {
 
     private static final Logger log = LoggerFactory.getLogger(GradingService.class);
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private static final String SYSTEM_PROMPT = """
             You are a fair and strict senior technical interviewer grading a candidate's answer.
@@ -94,6 +98,52 @@ public class GradingService {
                         .flatMap(type -> result.getEvaluations().stream().filter(e -> e.getType() == type).limit(1))
                         .map(e -> EvaluationView.Part.of(result, e))
                         .toList(), AssessmentPoints.total(result)));
+    }
+
+    /**
+     * The solutions of a result's coding answers, or empty when it does not exist or belongs to another user. Reads
+     * only the database: nothing here comes from the session, and the harness and tests are not stored at all.
+     *
+     * @throws SolutionsNotReadyException while any of the answers is still PENDING (FAILED may see its solution)
+     */
+    @Transactional(readOnly = true)
+    public Optional<SolutionsView> solutions(Long resultId, String username) {
+        return resultRepository.findById(resultId)
+                .filter(result -> result.getUser().getUsername().equals(username))
+                .map(result -> {
+                    List<AnswerEvaluation> shown = AssessmentPoints.CODING_TYPES.stream()
+                            .flatMap(type -> result.getEvaluations().stream().filter(e -> e.getType() == type).limit(1))
+                            .toList();
+                    if (shown.stream().anyMatch(e -> e.getStatus() == GradingStatus.PENDING)) {
+                        throw new SolutionsNotReadyException();
+                    }
+                    return new SolutionsView(shown.stream().map(GradingService::solutionOf).toList());
+                });
+    }
+
+    private static SolutionsView.Solution solutionOf(AnswerEvaluation e) {
+        String key = e.getType() == AnswerType.CODING ? "coding" : "coding2";
+        String yourCode = Objects.requireNonNullElse(e.getAnswer(), "");
+        SolutionsView.Problem problem = parseProblem(e.getProblemJson());
+        if (problem == null) {
+            return new SolutionsView.Solution(key, e.getStatus(), false, null, yourCode, null, false,
+                    e.getTestsPassed(), e.getTestsTotal());
+        }
+        return new SolutionsView.Solution(key, e.getStatus(), true, problem, yourCode, e.getReferenceSolution(),
+                Boolean.TRUE.equals(e.getSolutionVerified()), e.getTestsPassed(), e.getTestsTotal());
+    }
+
+    /** Null for older results without a snapshot (or one that cannot be read, which is shown the same way). */
+    private static SolutionsView.Problem parseProblem(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return JSON.readValue(json, SolutionsView.Problem.class);
+        } catch (JacksonException e) {
+            log.warn("The stored problem of a coding answer could not be read", e);
+            return null;
+        }
     }
 
     /**

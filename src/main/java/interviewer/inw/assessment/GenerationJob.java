@@ -23,15 +23,22 @@ final class GenerationJob {
         }
     }
 
-    /** Where the assessment comes from. More sources (a ready or a bank-built assessment) can be added later. */
+    /**
+     * Where the assessment comes from. A queued live job starts as GENERATED; a job built from the bank at once is
+     * BANK. MIXED is for a live job that also uses bank groups.
+     */
     enum Source {
-        GENERATED
+        GENERATED, BANK, MIXED
     }
 
     private final String id;
     private final Seniority level;
-    private final Source source;
+    /** Whose bank history decides which stored questions are new; null when unknown (then the bank is not used). */
+    private final String username;
     private final Instant createdAt;
+    private Source source;
+    /** The stored questions in the result, kept on the server to record them as served when the candidate starts. */
+    private List<QuestionRef> refs = List.of();
 
     private Status status = Status.QUEUED;
     private GenerationStage current;
@@ -43,15 +50,40 @@ final class GenerationJob {
     private Instant startedAt;
     private Instant finishedAt;
 
-    GenerationJob(String id, Seniority level, Source source, Instant createdAt) {
+    GenerationJob(String id, Seniority level, Source source, String username, Instant createdAt) {
         this.id = id;
         this.level = level;
         this.source = source;
+        this.username = username;
         this.createdAt = createdAt;
+    }
+
+    GenerationJob(String id, Seniority level, Source source, Instant createdAt) {
+        this(id, level, source, null, createdAt);
     }
 
     String id() {
         return id;
+    }
+
+    String username() {
+        return username;
+    }
+
+    synchronized Source source() {
+        return source;
+    }
+
+    /** The stored questions in the result; empty for a live job and once the result was taken. */
+    synchronized List<QuestionRef> refs() {
+        return refs;
+    }
+
+    /** A running job learned that some of its groups come from the bank, so the page can say so while it waits. */
+    synchronized void source(Source from) {
+        if (status.active()) {
+            source = from;
+        }
     }
 
     Seniority level() {
@@ -109,9 +141,17 @@ final class GenerationJob {
      * @return how long the generation ran, or empty when the result was not kept
      */
     synchronized Optional<Duration> succeed(GeneratedAssessment assessment, Instant now) {
+        return succeed(assessment, List.of(), source, now);
+    }
+
+    /** As above, for an assessment that may contain stored questions ({@code questionRefs}, of source {@code from}). */
+    synchronized Optional<Duration> succeed(GeneratedAssessment assessment, List<QuestionRef> questionRefs,
+                                            Source from, Instant now) {
         if (status != Status.RUNNING) {
             return Optional.empty();
         }
+        refs = List.copyOf(questionRefs);
+        source = from;
         if (current != null) {
             done.add(current);
             current = null;
@@ -125,6 +165,21 @@ final class GenerationJob {
         status = Status.DONE;
         finishedAt = now;
         return Optional.of(Duration.between(startedAt, now));
+    }
+
+    /** A queued job that was built at once (no generation thread): DONE with every stage skipped. */
+    synchronized void completed(GeneratedAssessment assessment, List<QuestionRef> questionRefs, Source from,
+                                Instant now) {
+        if (status != Status.QUEUED) {
+            return;
+        }
+        skipped.addAll(EnumSet.allOf(GenerationStage.class));
+        result = assessment;
+        refs = List.copyOf(questionRefs);
+        source = from;
+        status = Status.DONE;
+        startedAt = now;
+        finishedAt = now;
     }
 
     /** A failure after a cancel is the cancel showing up, so the job stays CANCELLED. */
@@ -169,6 +224,7 @@ final class GenerationJob {
         }
         GeneratedAssessment taken = result;
         result = null;
+        refs = List.of();
         return Optional.of(taken);
     }
 

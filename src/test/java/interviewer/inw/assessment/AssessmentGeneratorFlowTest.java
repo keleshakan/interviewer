@@ -778,4 +778,106 @@ class AssessmentGeneratorFlowTest {
         }
         return wrong;
     }
+
+    // --- only some groups written live (the rest comes from the question bank) ---
+
+    @Test
+    void onlyTheConceptGroupLiveMakesOneWriterCallAndTheReviewAndNoCodingCall() {
+        Set<String> reserved = Set.of("Concurrency", "Testing");
+        Set<AssessmentPart> live = Set.of(AssessmentPart.CONCEPT);
+        QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(4), reserved, live);
+        List<GenerationStage> stages = new ArrayList<>();
+
+        AssessmentGenerator.GeneratedParts parts = generator(true).generateParts(Seniority.MID, plan, live,
+                stages::add);
+
+        assertThat(schemaNames()).containsExactly("multiple_choice_concepts", "review");
+        assertThat(promptNamed("multiple_choice_concepts").user()).doesNotContain("Topic: Concurrency")
+                .doesNotContain("Topic: Testing");
+        assertThat(parts.concepts()).extracting(MultipleChoiceQuestion::question)
+                .containsExactly("K1?", "K2?", "K3?", "K4?");
+        assertThat(parts.stories()).isEmpty();
+        assertThat(parts.code()).isEmpty();
+        assertThat(parts.coding()).isEmpty();
+        assertThat(stages).containsExactly(GenerationStage.WRITING_QUESTIONS, GenerationStage.CHECKING_QUESTIONS,
+                GenerationStage.REVIEWING);
+        // The review sees only the four live questions.
+        assertThat(promptNamed("review").user()).contains("Question 4").doesNotContain("Question 5");
+    }
+
+    @Test
+    void aFlaggedLiveQuestionIsRewrittenAlone() {
+        flagged.add("K2?");
+        Set<AssessmentPart> live = Set.of(AssessmentPart.CONCEPT);
+        QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(4), Set.of("Testing"), live);
+
+        AssessmentGenerator.GeneratedParts parts = generator(true).generateParts(Seniority.MID, plan, live,
+                GenerationProgress.NONE);
+
+        assertThat(schemaNames()).containsExactly("multiple_choice_concepts", "review", "multiple_choice");
+        assertThat(groupSizes(rewritePrompt())).containsExactly(Map.entry("conceptQuestions", 1));
+        assertThat(parts.concepts()).extracting(MultipleChoiceQuestion::question)
+                .containsExactly("K1?", "new-conceptQuestions-1?", "K3?", "K4?");
+    }
+
+    @Test
+    void onlyTheCodingGroupLiveMakesOneCodingCallAndNoReview() {
+        Set<AssessmentPart> live = Set.of(AssessmentPart.CODING);
+        QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(4), Set.of(), live);
+        List<GenerationStage> stages = new ArrayList<>();
+
+        AssessmentGenerator.GeneratedParts parts = generator(true).generateParts(Seniority.MID, plan, live,
+                stages::add);
+
+        assertThat(schemaNames()).containsExactly("coding");
+        assertThat(parts.coding()).hasSize(2);
+        assertThat(parts.stories()).isEmpty();
+        assertThat(parts.code()).isEmpty();
+        assertThat(parts.concepts()).isEmpty();
+        // The multiple-choice stages never start, so the job shows them as skipped.
+        assertThat(stages).containsExactly(GenerationStage.WRITING_CODING, GenerationStage.TESTING_CODING);
+    }
+
+    @Test
+    void storyAndCodeLiveWithoutCodingReportsNoCodingStage() {
+        Set<AssessmentPart> live = Set.of(AssessmentPart.STORY, AssessmentPart.CODE);
+        QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(5), Set.of("Collections", "Testing",
+                "Exceptions", "Web & REST APIs"), live);
+        List<GenerationStage> stages = new ArrayList<>();
+
+        AssessmentGenerator.GeneratedParts parts = generator(false).generateParts(Seniority.MID, plan, live,
+                stages::add);
+
+        assertThat(schemaNames()).containsExactlyInAnyOrder("multiple_choice_stories", "multiple_choice_code");
+        assertThat(parts.stories()).hasSize(3);
+        assertThat(parts.code()).hasSize(3);
+        assertThat(stages).containsExactly(GenerationStage.WRITING_QUESTIONS, GenerationStage.CHECKING_QUESTIONS);
+    }
+
+    @Test
+    void aCancelBeforeAnyLiveCallSpendsNothing() {
+        GenerationProgress cancelled = stage -> {
+            throw new GenerationCancelledException();
+        };
+        Set<AssessmentPart> live = Set.of(AssessmentPart.CODING);
+        QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(4), Set.of(), live);
+
+        assertThatThrownBy(() -> generator(true).generateParts(Seniority.MID, plan, live, cancelled))
+                .isInstanceOf(GenerationCancelledException.class);
+        assertThat(schemaNames()).isEmpty();
+    }
+
+    @Test
+    void aCancelWhileTestingTheLiveCodingQuestionsStops() {
+        GenerationProgress cancelAtTesting = stage -> {
+            if (stage == GenerationStage.TESTING_CODING) {
+                throw new GenerationCancelledException();
+            }
+        };
+        Set<AssessmentPart> live = Set.of(AssessmentPart.CODING);
+        QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(4), Set.of(), live);
+
+        assertThatThrownBy(() -> generator(true).generateParts(Seniority.MID, plan, live, cancelAtTesting))
+                .isInstanceOf(GenerationCancelledException.class);
+    }
 }

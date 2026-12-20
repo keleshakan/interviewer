@@ -17,7 +17,9 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -136,40 +138,186 @@ public class AssessmentGenerator {
     }
 
     GeneratedAssessment generate(Seniority seniority, QuestionPlan plan, GenerationProgress progress) {
+        GeneratedParts parts = generateParts(seniority, plan, AssessmentPart.all(), progress);
+        return new GeneratedAssessment(GeneratedAssessment.interleave(parts.stories(), parts.code(), parts.concepts()),
+                parts.coding());
+    }
+
+    /**
+     * The questions of each group that was written, ready for the candidate; a group that was not asked for is empty.
+     * Each group is shuffled and cleaned of real names on its own, so the result of a group does not depend on the
+     * others.
+     */
+    record GeneratedParts(List<GeneratedAssessment.MultipleChoiceQuestion> stories,
+                          List<GeneratedAssessment.MultipleChoiceQuestion> code,
+                          List<GeneratedAssessment.MultipleChoiceQuestion> concepts,
+                          List<GeneratedAssessment.CodingQuestion> coding) {
+    }
+
+    /**
+     * Writes only the {@code live} groups, with the checks, blind review and rewrites over those questions alone: the
+     * rest of the assessment comes from the question bank and is not looked at again. A stage that has nothing to do
+     * is never reported, so the job shows it as skipped.
+     */
+    GeneratedParts generateParts(Seniority seniority, QuestionPlan plan, Set<AssessmentPart> live,
+                                 GenerationProgress progress) {
         log.debug("Question plan:\n{}", plan.describe());
+        boolean writesChoices = live.contains(AssessmentPart.STORY) || live.contains(AssessmentPart.CODE)
+                || live.contains(AssessmentPart.CONCEPT);
 
         try (GenerationParts parts = new GenerationParts(pool)) {
             // Before any call, so a job cancelled while queued spends no quota.
-            progress.stage(GenerationStage.WRITING_QUESTIONS);
+            progress.stage(writesChoices ? GenerationStage.WRITING_QUESTIONS : GenerationStage.WRITING_CODING);
             // The coding call goes first: it is the slowest to finish, and the shorter parts then wait for a slot.
-            CodingPart coding = startCoding(parts, seniority, plan);
-            GenerationParts.Part<LlmMultipleChoiceSet> stories = parts.start("stories",
-                    () -> writeGroup(seniority, plan, Group.STORY));
-            GenerationParts.Part<LlmMultipleChoiceSet> code = parts.start("code",
-                    () -> writeGroup(seniority, plan, Group.CODE));
-            GenerationParts.Part<LlmMultipleChoiceSet> concepts = parts.start("concepts",
-                    () -> writeGroup(seniority, plan, Group.CONCEPT));
+            CodingPart coding = live.contains(AssessmentPart.CODING) ? startCoding(parts, seniority, plan) : null;
+            GenerationParts.Part<LlmMultipleChoiceSet> stories = live.contains(AssessmentPart.STORY)
+                    ? parts.start("stories", () -> writeGroup(seniority, plan, Group.STORY)) : null;
+            GenerationParts.Part<LlmMultipleChoiceSet> code = live.contains(AssessmentPart.CODE)
+                    ? parts.start("code", () -> writeGroup(seniority, plan, Group.CODE)) : null;
+            GenerationParts.Part<LlmMultipleChoiceSet> concepts = live.contains(AssessmentPart.CONCEPT)
+                    ? parts.start("concepts", () -> writeGroup(seniority, plan, Group.CONCEPT)) : null;
             // A failure of the coding part also ends this wait.
-            parts.awaitAll(stories, code, concepts);
-            // Fixed order, never the order the calls finished in.
-            MultipleChoiceSet questions = MultipleChoiceSet.of(new LlmMultipleChoiceSet(
-                    stories.get().storyQuestions(), code.get().codeQuestions(), concepts.get().conceptQuestions()));
+            parts.awaitAll(Stream.of(stories, code, concepts).filter(Objects::nonNull)
+                    .toArray(GenerationParts.Part<?>[]::new));
 
             // Only this thread reports stages; the coding part is checked at every stage boundary.
             GenerationProgress checked = stage -> {
                 parts.failIfAnyFailed();
                 progress.stage(stage);
             };
-            improve(seniority, plan, questions, checked);
-            List<GeneratedAssessment.MultipleChoiceQuestion> multipleChoice =
-                    shuffleOptions(withoutRealNames(questions.mixed()));
+            List<GeneratedAssessment.MultipleChoiceQuestion> storyQuestions = List.of();
+            List<GeneratedAssessment.MultipleChoiceQuestion> codeQuestions = List.of();
+            List<GeneratedAssessment.MultipleChoiceQuestion> conceptQuestions = List.of();
+            if (writesChoices) {
+                // Fixed order, never the order the calls finished in.
+                MultipleChoiceSet questions = MultipleChoiceSet.of(new LlmMultipleChoiceSet(
+                        stories == null ? null : stories.get().storyQuestions(),
+                        code == null ? null : code.get().codeQuestions(),
+                        concepts == null ? null : concepts.get().conceptQuestions()));
+                improve(seniority, plan, questions, checked);
+                storyQuestions = shuffleOptions(withoutRealNames(questions.group(Group.STORY)));
+                codeQuestions = shuffleOptions(withoutRealNames(questions.group(Group.CODE)));
+                conceptQuestions = shuffleOptions(withoutRealNames(questions.group(Group.CONCEPT)));
+            }
 
-            // Normally already finished, so these two stages flash by.
-            checked.stage(GenerationStage.WRITING_CODING);
-            coding.awaitWritten();
-            checked.stage(GenerationStage.TESTING_CODING);
-            return new GeneratedAssessment(multipleChoice, coding.get());
+            List<GeneratedAssessment.CodingQuestion> codingQuestions = List.of();
+            if (coding != null) {
+                // Normally already finished, so these two stages flash by. Reported already when nothing else is live.
+                if (writesChoices) {
+                    checked.stage(GenerationStage.WRITING_CODING);
+                }
+                coding.awaitWritten();
+                checked.stage(GenerationStage.TESTING_CODING);
+                codingQuestions = coding.get();
+            }
+            return new GeneratedParts(storyQuestions, codeQuestions, conceptQuestions, codingQuestions);
         }
+    }
+
+    /** Whether the blind review is on; the question bank refuses to run without it (unreviewed is not checked). */
+    public boolean isReviewEnabled() {
+        return reviewEnabled;
+    }
+
+    /**
+     * Writes one group of questions for the question bank (3 story, 3 code or 4 concept questions, or 2 coding
+     * questions) and returns only the ones that came out clean, never rewriting. Runs on the calling thread, one model
+     * call at a time, so the bank job stays within one {@code claude} process. Throws
+     * {@link GenerationCancelledException} when {@code progress} does or the thread is interrupted.
+     *
+     * @throws IllegalStateException when the review is switched off: the bank only keeps reviewed questions
+     */
+    public GeneratedBatch generateBatch(Seniority seniority, GeneratedBatch.Kind kind, GenerationProgress progress) {
+        return generateBatch(seniority, kind, QuestionPlan.random(seniority, ThreadLocalRandom.current()), progress);
+    }
+
+    /** With a given plan, so tests can choose the kinds of the questions. */
+    GeneratedBatch generateBatch(Seniority seniority, GeneratedBatch.Kind kind, QuestionPlan plan,
+                                 GenerationProgress progress) {
+        if (!reviewEnabled && kind != GeneratedBatch.Kind.CODING) {
+            throw new IllegalStateException("The question bank needs assessment.review.enabled=true.");
+        }
+        try {
+            return kind == GeneratedBatch.Kind.CODING ? codingBatch(seniority, plan, progress)
+                    : multipleChoiceBatch(seniority, kind, plan, progress);
+        } catch (GenerationCancelledException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // A cancel interrupts the model call, which then fails like any other call: that must stop the job.
+            GenerationCancelledException.throwIfInterrupted();
+            throw e;
+        }
+    }
+
+    private GeneratedBatch multipleChoiceBatch(Seniority seniority, GeneratedBatch.Kind kind, QuestionPlan plan,
+                                               GenerationProgress progress) {
+        Group group = switch (kind) {
+            case STORY -> Group.STORY;
+            case CODE -> Group.CODE;
+            case CONCEPT -> Group.CONCEPT;
+            case CODING -> throw new IllegalArgumentException(kind.name());
+        };
+        progress.stage(GenerationStage.WRITING_QUESTIONS);
+        LlmMultipleChoiceSet written = writeGroup(seniority, plan, group);
+        MultipleChoiceSet questions = MultipleChoiceSet.of(new LlmMultipleChoiceSet(
+                group == Group.STORY ? written.storyQuestions() : null,
+                group == Group.CODE ? written.codeQuestions() : null,
+                group == Group.CONCEPT ? written.conceptQuestions() : null));
+        List<Slot> slots = questions.slots();
+        for (Slot slot : slots) {
+            questions.set(slot, withoutRealNames(List.of(questions.get(slot))).getFirst());
+        }
+
+        Findings findings = find(seniority, plan, questions, progress);
+        if (!findings.reviewCompleted()) {
+            log.warn("The review of the {} questions did not complete; none of them is kept", group.field);
+            return new GeneratedBatch(seniority, kind, slots.size(), List.of(), List.of(), true);
+        }
+        List<GeneratedBatch.CheckedQuestion> clean = new ArrayList<>();
+        for (Slot slot : slots) {
+            List<String> problems = findings.problems().get(slot);
+            if (problems != null) {
+                log.info("Dropping {}: {}", slot, String.join("; ", problems));
+                continue;
+            }
+            LlmMultipleChoice q = questions.get(slot);
+            SnippetVerifier.Verdict verdict = findings.verdicts().get(slot);
+            QuestionKinds.Kind planned = switch (group) {
+                case STORY -> plan.storyQuestions().get(slot.index()).kind();
+                case CODE -> plan.codeQuestions().get(slot.index()).kind();
+                case CONCEPT -> plan.conceptQuestions().get(slot.index()).kind();
+            };
+            String topic = switch (group) {
+                case STORY -> plan.storyQuestions().get(slot.index()).topic();
+                case CODE -> plan.codeQuestions().get(slot.index()).topic();
+                case CONCEPT -> plan.conceptQuestions().get(slot.index()).topic();
+            };
+            // The plan's kind and topic are what the prompt asked for, and they are always known ones.
+            clean.add(new GeneratedBatch.CheckedQuestion(group.name().toLowerCase(Locale.ROOT), planned.name(),
+                    planned.asksWhatIsWrong(), topic, q.scenario(), q.code(), q.question(), q.correctAnswer(),
+                    q.wrongAnswers().stream().map(LlmWrongAnswer::answer).toList(), q.explanation(),
+                    verdict != null && verdict.status() == SnippetVerifier.Status.MATCH));
+        }
+        log.info("{} of {} {} questions passed every check", clean.size(), slots.size(), group.field);
+        return new GeneratedBatch(seniority, kind, slots.size(), List.copyOf(clean), List.of(), false);
+    }
+
+    private GeneratedBatch codingBatch(Seniority seniority, QuestionPlan plan, GenerationProgress progress) {
+        progress.stage(GenerationStage.WRITING_CODING);
+        LlmCodingSet output = askCoding(seniority, plan);
+        progress.stage(GenerationStage.TESTING_CODING);
+        List<GeneratedAssessment.CodingQuestion> tested = testCoding(output, plan);
+        List<GeneratedBatch.CheckedCoding> clean = new ArrayList<>();
+        for (int i = 0; i < tested.size(); i++) {
+            // No tests means the reference did not run or its outputs say nothing (see toCodingQuestion).
+            if (tested.get(i).testCases().size() >= MIN_TESTS) {
+                clean.add(new GeneratedBatch.CheckedCoding(plan.codingQuestions().get(i).pattern().name(),
+                        tested.get(i)));
+            }
+        }
+        log.info("{} of {} coding questions have working tests", clean.size(), tested.size());
+        return new GeneratedBatch(seniority, GeneratedBatch.Kind.CODING, tested.size(), List.of(),
+                List.copyOf(clean), false);
     }
 
     /** What a group's first call writes and how many tokens it may use (the groups differ in length). */
@@ -273,45 +421,20 @@ public class AssessmentGenerator {
      */
     Map<Slot, SnippetVerifier.Verdict> improve(Seniority seniority, QuestionPlan plan, MultipleChoiceSet questions,
                                                GenerationProgress progress) {
-        progress.stage(GenerationStage.CHECKING_QUESTIONS);
         List<Slot> slots = questions.slots();
-        Map<Slot, List<String>> toRewrite = new LinkedHashMap<>();
-        for (Slot slot : slots) {
-            List<String> problems = MultipleChoiceChecks.problems(questions.get(slot), slot.group() == Group.CODE);
-            if (!problems.isEmpty()) {
-                toRewrite.put(slot, new ArrayList<>(problems));
-            }
-        }
-        Set<Slot> broken = Set.copyOf(toRewrite.keySet());
-        // A malformed question is rewritten anyway; its replacement is checked in rewrite().
-        Map<Slot, SnippetVerifier.Verdict> verdicts = new LinkedHashMap<>();
-        List<Slot> mismatched = new ArrayList<>();
-        for (Slot slot : slots) {
-            if (slot.group() == Group.CODE && !broken.contains(slot)) {
-                SnippetVerifier.Verdict verdict = verifySnippet(plan, slot, questions.get(slot));
-                verdicts.put(slot, verdict);
-                if (verdict.status() == SnippetVerifier.Status.MISMATCH) {
-                    toRewrite.computeIfAbsent(slot, s -> new ArrayList<>()).add(verdict.problem());
-                    mismatched.add(slot);
-                }
-            }
-        }
-        for (Slot slot : slots) {
-            List<String> problems = MultipleChoiceChecks.softProblems(questions.get(slot));
-            if (!problems.isEmpty() && !toRewrite.containsKey(slot)) {
-                toRewrite.put(slot, problems);
-            }
-        }
-        if (reviewEnabled) {
-            progress.stage(GenerationStage.REVIEWING);
-            List<List<String>> reviews = reviewer.review(seniority,
-                    slots.stream().map(questions::get).toList(), ThreadLocalRandom.current());
-            for (int i = 0; i < slots.size(); i++) {
-                if (!reviews.get(i).isEmpty() && !toRewrite.containsKey(slots.get(i))) {
-                    toRewrite.put(slots.get(i), reviews.get(i));
-                }
-            }
-        }
+        Findings findings = find(seniority, plan, questions, progress);
+        Map<Slot, List<String>> toRewrite = findings.problems();
+        Map<Slot, SnippetVerifier.Verdict> verdicts = findings.verdicts();
+        // Same as when they were found: the questions have not changed since. Only a malformed question has no
+        // verdict, and only a code question with a MISMATCH verdict is in this list.
+        Set<Slot> broken = slots.stream()
+                .filter(slot -> !MultipleChoiceChecks.problems(questions.get(slot), slot.group() == Group.CODE)
+                        .isEmpty())
+                .collect(Collectors.toUnmodifiableSet());
+        List<Slot> mismatched = slots.stream()
+                .filter(slot -> verdicts.containsKey(slot)
+                        && verdicts.get(slot).status() == SnippetVerifier.Status.MISMATCH)
+                .toList();
         if (toRewrite.isEmpty()) {
             log.info("All {} multiple-choice questions passed the checks", slots.size());
         } else {
@@ -349,6 +472,65 @@ public class AssessmentGenerator {
             log.info("Swapped the correct answer of {} for the one running the code gives", slot);
         }
         return verdicts;
+    }
+
+    /**
+     * What is wrong with each multiple-choice question: rule problems, a snippet whose run contradicts the key, soft
+     * problems and, when enabled, what the blind review flags. A question without an entry in {@code problems} passed
+     * every check that ran. Does not rewrite anything, so the question bank can use it alone.
+     *
+     * @param problems         by slot, the reasons in the order they were found; only questions with a problem
+     * @param verdicts         the snippet check of every code question that is not malformed
+     * @param reviewCompleted  the review ran and answered for every question (false when it is switched off, failed
+     *                         or was incomplete: the questions are then not reviewed)
+     */
+    record Findings(Map<Slot, List<String>> problems, Map<Slot, SnippetVerifier.Verdict> verdicts,
+                    boolean reviewCompleted) {
+    }
+
+    Findings find(Seniority seniority, QuestionPlan plan, MultipleChoiceSet questions, GenerationProgress progress) {
+        progress.stage(GenerationStage.CHECKING_QUESTIONS);
+        List<Slot> slots = questions.slots();
+        Map<Slot, List<String>> toRewrite = new LinkedHashMap<>();
+        for (Slot slot : slots) {
+            List<String> problems = MultipleChoiceChecks.problems(questions.get(slot), slot.group() == Group.CODE);
+            if (!problems.isEmpty()) {
+                toRewrite.put(slot, new ArrayList<>(problems));
+            }
+        }
+        Set<Slot> broken = Set.copyOf(toRewrite.keySet());
+        // A malformed question is rewritten anyway; its replacement is checked in rewrite().
+        Map<Slot, SnippetVerifier.Verdict> verdicts = new LinkedHashMap<>();
+        for (Slot slot : slots) {
+            if (slot.group() == Group.CODE && !broken.contains(slot)) {
+                SnippetVerifier.Verdict verdict = verifySnippet(plan, slot, questions.get(slot));
+                verdicts.put(slot, verdict);
+                if (verdict.status() == SnippetVerifier.Status.MISMATCH) {
+                    toRewrite.computeIfAbsent(slot, s -> new ArrayList<>()).add(verdict.problem());
+                }
+            }
+        }
+        for (Slot slot : slots) {
+            List<String> problems = MultipleChoiceChecks.softProblems(questions.get(slot));
+            if (!problems.isEmpty() && !toRewrite.containsKey(slot)) {
+                toRewrite.put(slot, problems);
+            }
+        }
+        boolean reviewCompleted = false;
+        if (reviewEnabled) {
+            progress.stage(GenerationStage.REVIEWING);
+            Optional<List<List<String>>> review = reviewer.review(seniority,
+                    slots.stream().map(questions::get).toList(), ThreadLocalRandom.current());
+            reviewCompleted = review.isPresent();
+            // A review that did not complete flags nothing: the generation goes on with unreviewed questions.
+            List<List<String>> reviews = review.orElseGet(() -> QuestionReviewer.noFlags(slots.size()));
+            for (int i = 0; i < slots.size(); i++) {
+                if (!reviews.get(i).isEmpty() && !toRewrite.containsKey(slots.get(i))) {
+                    toRewrite.put(slots.get(i), reviews.get(i));
+                }
+            }
+        }
+        return new Findings(toRewrite, verdicts, reviewCompleted);
     }
 
     private SnippetVerifier.Verdict verifySnippet(QuestionPlan plan, Slot slot, LlmMultipleChoice question) {
@@ -447,26 +629,37 @@ public class AssessmentGenerator {
                                                                  CountDownLatch written) {
         LlmCodingSet output;
         try {
-            output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
-                    codingPrompt(seniority, plan), "coding", AssessmentSchema.coding(AssessmentSchema.CODING_QUESTIONS),
-                    MAX_CODING_TOKENS),
-                    LlmCodingSet.class);
-            if (!hasSize(output.codingQuestions(), AssessmentSchema.CODING_QUESTIONS)
-                    || output.codingQuestions().stream().anyMatch(q -> q == null)) {
-                throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
-            }
-            // Coding questions are not rewritten: one that breaks the length limits fails the assessment.
-            for (LlmCodingQuestion q : output.codingQuestions()) {
-                List<String> tooLong = codingLengthProblems(q);
-                if (!tooLong.isEmpty()) {
-                    log.warn("A coding question breaks the length limits: {}", String.join("; ", tooLong));
-                    throw new AssessmentGenerationException(
-                            "The model returned a malformed question. Please try again.");
-                }
-            }
+            output = askCoding(seniority, plan);
         } finally {
             written.countDown();
         }
+        return testCoding(output, plan);
+    }
+
+    /** The model's coding answer, checked for size and length. */
+    private LlmCodingSet askCoding(Seniority seniority, QuestionPlan plan) {
+        LlmCodingSet output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
+                codingPrompt(seniority, plan), "coding", AssessmentSchema.coding(AssessmentSchema.CODING_QUESTIONS),
+                MAX_CODING_TOKENS),
+                LlmCodingSet.class);
+        if (!hasSize(output.codingQuestions(), AssessmentSchema.CODING_QUESTIONS)
+                || output.codingQuestions().stream().anyMatch(q -> q == null)) {
+            throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
+        }
+        // Coding questions are not rewritten: one that breaks the length limits fails the assessment.
+        for (LlmCodingQuestion q : output.codingQuestions()) {
+            List<String> tooLong = codingLengthProblems(q);
+            if (!tooLong.isEmpty()) {
+                log.warn("A coding question breaks the length limits: {}", String.join("; ", tooLong));
+                throw new AssessmentGenerationException(
+                        "The model returned a malformed question. Please try again.");
+            }
+        }
+        return output;
+    }
+
+    /** Runs each reference solution to build the hidden tests. */
+    private List<GeneratedAssessment.CodingQuestion> testCoding(LlmCodingSet output, QuestionPlan plan) {
         List<GeneratedAssessment.CodingQuestion> coding = new ArrayList<>();
         for (int i = 0; i < AssessmentSchema.CODING_QUESTIONS; i++) {
             coding.add(toCodingQuestion(output.codingQuestions().get(i), plan.codingQuestions().get(i).difficulty()));
@@ -649,20 +842,7 @@ public class AssessmentGenerator {
 
     static List<LlmMultipleChoice> mix(List<LlmMultipleChoice> stories, List<LlmMultipleChoice> code,
                                        List<LlmMultipleChoice> concept) {
-        return alternate(alternate(code, concept), stories);
-    }
-
-    private static <T> List<T> alternate(List<T> first, List<T> second) {
-        List<T> mixed = new ArrayList<>();
-        for (int i = 0; i < Math.max(first.size(), second.size()); i++) {
-            if (i < first.size()) {
-                mixed.add(first.get(i));
-            }
-            if (i < second.size()) {
-                mixed.add(second.get(i));
-            }
-        }
-        return mixed;
+        return GeneratedAssessment.interleave(stories, code, concept);
     }
 
     /** The snippet without markdown fences or surrounding blank lines; null when there is no code. */

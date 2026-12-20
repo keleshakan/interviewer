@@ -27,7 +27,8 @@ final class AssessmentSchema {
      */
     static final List<String> TOPICS = List.of(
             "Java Language", "Collections", "Data Structures & Algorithms", "Web & REST APIs", "Exceptions",
-            "Concurrency", "JVM & Performance", "Testing", "Databases & SQL", "Spring & Hibernate", "System Design");
+            "Concurrency", "JVM & Performance", "Testing", "Databases & SQL", "Spring & Hibernate", "System Design",
+            "Security", "Messaging & Distributed Systems", "Build & DevOps");
 
     /**
      * The 10 multiple-choice questions: story questions, code questions (about a code snippet) and concept

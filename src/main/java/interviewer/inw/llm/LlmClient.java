@@ -53,6 +53,7 @@ public class LlmClient {
     private static final String NOT_SIGNED_IN = "Claude is not signed in. Run `claude` once and sign in (/login).";
     private static final String CUT_OFF = "The model's answer was cut off. Please try again.";
     private static final String USAGE_LIMIT = "Your Claude usage limit has been reached. Try again after it resets.";
+    private static final String RATE_LIMITED = "Claude is rate limiting requests. Please try again shortly.";
     private static final int STDERR_LOG_CHARS = 300;
     private static final int MAX_ATTEMPTS = 3;
     private static final Duration FIRST_RETRY_DELAY = Duration.ofSeconds(2);
@@ -76,6 +77,11 @@ public class LlmClient {
     /** An empty directory, so the CLI finds no CLAUDE.md, project settings or agent files of this project. */
     private volatile Path workDir;
     private volatile boolean cliChecked;
+    private final UsageMonitor usageMonitor;
+    /** Ask the CLI for stream-json, which carries the rate limit events (llm.usage.stream = auto). */
+    private final boolean streamRequested;
+    /** Set when stream-json gave no result once; every later call then uses plain json. */
+    private volatile boolean streamBroken;
 
     @Autowired
     public LlmClient(@Value("${llm.command:claude}") String command,
@@ -83,9 +89,12 @@ public class LlmClient {
                      @Value("${llm.read-timeout:PT5M}") Duration readTimeout,
                      @Value("${llm.read-timeout-per-1000-tokens:PT1M}") Duration perThousandTokens,
                      @Value("${llm.max-read-timeout:PT25M}") Duration maxReadTimeout,
-                     @Value("${llm.max-concurrent:4}") int maxConcurrent) {
+                     @Value("${llm.max-concurrent:4}") int maxConcurrent,
+                     @Value("${llm.usage.stream:auto}") String usageStream,
+                     UsageMonitor usageMonitor) {
         this(command, model, readTimeout, perThousandTokens, maxReadTimeout, new ProcessCommandRunner(),
-                duration -> Thread.sleep(duration), maxConcurrent);
+                duration -> Thread.sleep(duration), maxConcurrent, usageMonitor,
+                !"off".equalsIgnoreCase(usageStream.strip()));
     }
 
     /** A fixed timeout for every call; used by tests that subclass the client. */
@@ -104,8 +113,18 @@ public class LlmClient {
         this(command, model, readTimeout, perThousandTokens, maxReadTimeout, runner, sleeper, 1);
     }
 
+    /** Plain json output and no usage monitor: what the tests that do not care about usage use. */
     LlmClient(String command, String model, Duration readTimeout, Duration perThousandTokens, Duration maxReadTimeout,
               CommandRunner runner, Sleeper sleeper, int maxConcurrent) {
+        this(command, model, readTimeout, perThousandTokens, maxReadTimeout, runner, sleeper, maxConcurrent,
+                UsageMonitor.disabled(), false);
+    }
+
+    LlmClient(String command, String model, Duration readTimeout, Duration perThousandTokens, Duration maxReadTimeout,
+              CommandRunner runner, Sleeper sleeper, int maxConcurrent, UsageMonitor usageMonitor,
+              boolean streamRequested) {
+        this.usageMonitor = usageMonitor;
+        this.streamRequested = streamRequested;
         this.slots = new Semaphore(Math.max(1, maxConcurrent), true);
         this.command = command;
         this.model = model;
@@ -198,9 +217,7 @@ public class LlmClient {
             // Always a file: a Windows command line is limited to about 32,000 characters.
             systemFile = Files.createTempFile(workDir(), "system-", ".txt");
             Files.writeString(systemFile, prompt.system(), StandardCharsets.UTF_8);
-            CommandRunner.Request request = new CommandRunner.Request(arguments(prompt, systemFile),
-                    environment(prompt), inheritedCredentials(), workDir(), prompt.user(), timeoutFor(prompt));
-            return answer(prompt, execute(prompt, request));
+            return answer(prompt, execute(prompt, systemFile));
         } catch (IOException e) {
             throw couldNotRun(e);
         } finally {
@@ -215,9 +232,19 @@ public class LlmClient {
         }
     }
 
-    private List<String> arguments(Prompt prompt, Path systemFile) {
-        List<String> args = new ArrayList<>(List.of(resolvedCommand(), "-p", "--output-format", "json",
-                "--no-session-persistence",
+    private CommandRunner.Request requestFor(Prompt prompt, Path systemFile, boolean stream) {
+        return new CommandRunner.Request(arguments(prompt, systemFile, stream), environment(prompt),
+                inheritedCredentials(), workDir(), prompt.user(), timeoutFor(prompt));
+    }
+
+    private List<String> arguments(Prompt prompt, Path systemFile, boolean stream) {
+        // stream-json carries the rate_limit_event messages and needs --verbose with -p; its last "result" line is
+        // the same object that json gives.
+        List<String> format = stream ? List.of("--output-format", "stream-json", "--verbose")
+                : List.of("--output-format", "json");
+        List<String> args = new ArrayList<>(List.of(resolvedCommand(), "-p"));
+        args.addAll(format);
+        args.addAll(List.of("--no-session-persistence",
                 // No tools, settings, plugins, MCP servers or slash commands, and nobody to answer permission
                 // prompts: the model only answers.
                 "--tools", "", "--restricted", "--safe-mode", "--setting-sources", "", "--strict-mcp-config",
@@ -313,7 +340,9 @@ public class LlmClient {
      * a slow answer is often a one-off, and failing a long generation for it wastes all the work before it. An
      * interrupt (cancelled job) is never retried.
      */
-    private Outcome execute(Prompt prompt, CommandRunner.Request request) {
+    private Outcome execute(Prompt prompt, Path systemFile) {
+        boolean stream = streamRequested && !streamBroken;
+        CommandRunner.Request request = requestFor(prompt, systemFile, stream);
         boolean timedOutBefore = false;
         for (int attempt = 1; ; attempt++) {
             CommandRunner.Result result;
@@ -341,7 +370,32 @@ public class LlmClient {
                 attempt--; // a timeout does not use up the attempts meant for API problems
                 continue;
             }
-            Outcome outcome = parse(result);
+            JsonNode json;
+            if (stream) {
+                StreamResult parsed = parseStream(result.stdout());
+                parsed.rateLimitInfos().forEach(usageMonitor::observeRateLimit);
+                if (parsed.result() == null && result.exitCode() == 0) {
+                    // Output without a result object means this CLI cannot stream: stay on json from now on. Empty
+                    // output proves nothing about streaming (a one-off), so only this request is repeated.
+                    if (result.stdout().isBlank()) {
+                        log.warn("The claude command gave no output in stream-json mode; repeating this request in json mode");
+                    } else {
+                        log.warn("The claude command gave no result in stream-json mode; using json mode from now on");
+                        streamBroken = true;
+                    }
+                    stream = false;
+                    request = requestFor(prompt, systemFile, false);
+                    attempt--;
+                    continue;
+                }
+                json = parsed.result();
+            } else {
+                json = readObject(result.stdout());
+            }
+            if (json != null && json.path("total_cost_usd").isNumber()) {
+                usageMonitor.recordCost(json.path("total_cost_usd").asDouble());
+            }
+            Outcome outcome = parse(result, json, stream);
             if (!outcome.retryable() || attempt == MAX_ATTEMPTS) {
                 return outcome;
             }
@@ -357,22 +411,63 @@ public class LlmClient {
         }
     }
 
-    private Outcome parse(CommandRunner.Result result) {
-        JsonNode json = null;
-        if (!result.stdout().isBlank()) {
-            try {
-                json = jsonMapper.readTree(result.stdout());
-            } catch (JacksonException e) {
-                json = null;
+    /** The whole text as one JSON object, or null when it is not one. */
+    private JsonNode readObject(String text) {
+        if (text.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode json = jsonMapper.readTree(text);
+            return json != null && json.isObject() ? json : null;
+        } catch (JacksonException e) {
+            return null;
+        }
+    }
+
+    /** What stream-json output held: the final result object and every rate limit report. */
+    record StreamResult(JsonNode result, List<JsonNode> rateLimitInfos) {
+    }
+
+    /**
+     * Reads stream-json output: one JSON object per line. The last line of type "result" is the answer object (the
+     * same one json mode prints); {@code rate_limit_event} lines carry the usage figures. Output that is a single
+     * object without a type, or of type "result" (json mode, and the older tests), is accepted as the result too.
+     * Lines that are not JSON objects are skipped, and their text is never logged.
+     */
+    StreamResult parseStream(String stdout) {
+        JsonNode result = null;
+        List<JsonNode> infos = new ArrayList<>();
+        for (String line : stdout.split("\\R")) {
+            JsonNode json = line.isBlank() ? null : readObject(line);
+            if (json == null) {
+                continue;
+            }
+            String type = json.path("type").asString("");
+            if (type.equals("result")) {
+                result = json;
+            } else if (type.equals("rate_limit_event") && json.path("rate_limit_info").isObject()) {
+                infos.add(json.path("rate_limit_info"));
             }
         }
+        if (result == null) {
+            JsonNode whole = readObject(stdout);
+            if (whole != null && (whole.path("type").isMissingNode() || whole.path("type").asString("").equals("result"))) {
+                result = whole;
+            }
+        }
+        return new StreamResult(result, infos);
+    }
+
+    private Outcome parse(CommandRunner.Result result, JsonNode json, boolean streamMode) {
         if (json == null || !json.isObject()) {
             // No JSON at all: the CLI itself failed. Its output is not logged, it could hold private details.
             // Only the start of stderr is logged: the CLI's own messages, never the prompt.
             String stderr = result.stderr().strip().replaceAll("\\s+", " ");
             log.warn("The claude command ended with exit code {} and no readable answer; stderr: {}",
                     result.exitCode(), stderr.length() > STDERR_LOG_CHARS ? stderr.substring(0, STDERR_LOG_CHARS) : stderr);
-            String hint = (result.stderr() + " " + result.stdout()).toLowerCase(Locale.ROOT);
+            // Stream stdout is a log of events that can quote anything (even the word "resets"), so only stderr counts.
+            String hint = (streamMode ? result.stderr() : result.stderr() + " " + result.stdout())
+                    .toLowerCase(Locale.ROOT);
             if (isNotSignedIn(hint)) {
                 return failed(NOT_SIGNED_IN, 401, false);
             }
@@ -399,7 +494,7 @@ public class LlmClient {
             return failed(USAGE_LIMIT, status, false);
         }
         if (status == 429) {
-            return failed("Claude is rate limiting requests. Please try again shortly.", status, true);
+            return failed(RATE_LIMITED, status, true);
         }
         if (status >= 500) {
             return failed("Claude is temporarily unavailable.", status, true);
@@ -421,7 +516,18 @@ public class LlmClient {
     }
 
     private static Outcome failed(String message, int status, boolean retryable) {
-        LlmException failure = message.equals(CUT_OFF) ? new LlmCutOffException(message) : new LlmException(message);
+        LlmException failure;
+        if (message.equals(CUT_OFF)) {
+            failure = new LlmCutOffException(message);
+        } else if (message.equals(USAGE_LIMIT)) {
+            failure = new LlmUsageLimitException(message);
+        } else if (message.equals(NOT_SIGNED_IN)) {
+            failure = new LlmNotSignedInException(message);
+        } else if (message.equals(RATE_LIMITED)) {
+            failure = new LlmRateLimitedException(message);
+        } else {
+            failure = new LlmException(message);
+        }
         return new Outcome(null, failure, status, retryable);
     }
 

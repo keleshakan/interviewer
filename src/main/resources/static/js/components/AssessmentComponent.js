@@ -8,6 +8,11 @@ const TIMER_URGENT_MS = 60 * 1000;
 // During a section the page checks in with the server this often. That keeps the session alive (it expires after
 // 30 idle minutes, and a section can be longer) and corrects the countdown.
 const CHECK_IN_INTERVAL_MS = 5 * 60 * 1000;
+// Leave detection (another tab, window or application during a timed section) is OFF while the app is being tested.
+// When false the page does not listen for blur/focus, shows no "you left" warning, does not call
+// /api/assessment/focus or /api/assessment/end, and never ends the assessment for leaving. The code and the backend
+// endpoints stay, so setting this to true switches it on again. SeniorityComponent reads it for its rules text.
+const LEAVE_DETECTION_ENABLED = false;
 // The first leave gets a warning; leaving this many times submits and finishes the assessment (as on the server).
 const MAX_LEAVES = 2;
 const SECTION_NAMES = { mc: 'multiple-choice questions', coding: 'first coding question', coding2: 'second coding question' };
@@ -35,7 +40,7 @@ function isTextTarget(el) {
 }
 
 const AssessmentComponent = {
-    components: { AppNavbar, CodeEditor },
+    components: { AppNavbar, CodeEditor, SolutionPanel },
     template: `
         <div class="main-app">
             <app-navbar></app-navbar>
@@ -48,7 +53,7 @@ const AssessmentComponent = {
                             <p class="subtitle-text">Level: <span class="level-badge">{{ level.label }}</span></p>
                         </div>
                         <div class="header-actions">
-                            <span v-if="assessment && leftCount" class="left-badge"
+                            <span v-if="leaveDetectionEnabled && assessment && leftCount" class="left-badge"
                                   :title="'You left the assessment ' + leftCount + (leftCount === 1 ? ' time' : ' times')">
                                 ⚠ Left {{ leftCount }}×
                             </span>
@@ -65,7 +70,35 @@ const AssessmentComponent = {
 
                     <div class="sr-only" aria-live="assertive" aria-atomic="true">{{ liveMessage }}</div>
 
-                    <div v-if="loading" class="info-section loading-box">
+                    <div v-if="loading && ready" class="info-section loading-box ready-box">
+                        <h3>Your assessment is ready</h3>
+                        <p>10 multiple-choice and 2 coding questions are prepared. The clock starts when you press the button.</p>
+                        <p v-if="genStatus && genStatus.source === 'BANK'" class="generation-meta">Prepared from the question bank.</p>
+                        <p v-else-if="genStatus && genStatus.source === 'MIXED'" class="generation-meta">Partly prepared from the question bank.</p>
+                        <div v-if="levelMinutes">
+                            <p><strong>Time limits:</strong> {{ levelMinutes.total }} minutes in total.</p>
+                            <ul class="rules-list">
+                                <li>Multiple-choice questions: {{ levelMinutes.mc }} minutes</li>
+                                <li>First coding question: {{ levelMinutes.coding }} minutes</li>
+                                <li>Second coding question: {{ levelMinutes.coding }} minutes</li>
+                            </ul>
+                        </div>
+                        <ul class="rules-list">
+                            <li>The clock keeps running once a part has started. Time is not given back.</li>
+                            <li v-if="leaveDetectionEnabled">Stay on this tab: the first time you leave you get a warning, the second time the assessment ends.</li>
+                            <li>Work on your own. Don't use other websites, AI assistants or an IDE.</li>
+                            <li>Don't reload or close the page. Your answers would be lost.</li>
+                        </ul>
+                        <div v-if="startError" class="alert alert-error" role="alert"><span class="alert-icon">⚠️</span>{{ startError }}</div>
+                        <div class="page-actions">
+                            <button type="button" class="btn btn-secondary" :disabled="cancelling || starting" @click="cancelGeneration">Cancel</button>
+                            <button type="button" ref="startButton" class="btn btn-primary btn-inline" :disabled="starting || cancelling" @click="startAssessment">
+                                {{ starting ? 'Starting…' : 'Start assessment' }}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div v-else-if="loading" class="info-section loading-box">
                         <div class="spinner"></div>
                         <h3>Generating your assessment…</h3>
                         <div v-if="genStatus" class="generation-status">
@@ -76,7 +109,7 @@ const AssessmentComponent = {
                         <p>The AI is writing 10 multiple-choice and 2 coding questions. This usually takes a minute or two.</p>
                         <p v-if="levelMinutes">Once it's ready you'll have {{ levelMinutes.total }} minutes: {{ levelMinutes.mc }} for the multiple-choice
                             questions and {{ levelMinutes.coding }} for each coding question.
-                            The clock starts when the questions appear.</p>
+                            The clock starts when you press Start.</p>
                         <button class="btn btn-secondary" :disabled="cancelling" @click="cancelGeneration">Cancel</button>
                     </div>
 
@@ -303,6 +336,9 @@ const AssessmentComponent = {
                                         </p>
                                         <p v-if="part.data.feedback" class="evaluation-feedback">{{ part.data.feedback }}</p>
                                     </template>
+                                    <button v-if="part.state === 'done' || part.state === 'failed'" type="button"
+                                            class="btn btn-secondary btn-sm evaluation-solution-btn"
+                                            @click="solutionPanel = { key: part.key }">View solution</button>
                                 </div>
                             </div>
 
@@ -315,6 +351,10 @@ const AssessmentComponent = {
                             </div>
                         </section>
                     </template>
+
+                    <solution-panel v-if="solutionPanel && result" :result-id="result.resultId"
+                                    :initial-key="solutionPanel.key" :cached="solutions"
+                                    @loaded="solutions = $event" @close="solutionPanel = null"></solution-panel>
 
                     <div v-if="awayWarning" class="focus-warning-backdrop">
                         <div class="focus-warning" role="alertdialog" aria-modal="true"
@@ -353,6 +393,10 @@ const AssessmentComponent = {
             genTimer: null,
             destroyed: false,
             conflict: false,
+            // The questions are generated (job DONE) and wait for the candidate to press Start.
+            ready: false,
+            starting: false,
+            startError: '',
             genStatus: null,
             cancelling: false,
             pollId: 0,
@@ -378,6 +422,9 @@ const AssessmentComponent = {
             awayStartedAt: 0,
             // { duration } while the "you left" warning is shown.
             awayWarning: null,
+            // The open solution panel ({ key }) and the list the server gave for this result.
+            solutionPanel: null,
+            solutions: null,
             // True while the page itself shows a browser dialog, which also takes the focus away.
             ownDialogOpen: false,
             // Focus reports to the server, sent one after another so "back" never overtakes "left".
@@ -397,6 +444,9 @@ const AssessmentComponent = {
         }
     },
     computed: {
+        leaveDetectionEnabled() {
+            return LEAVE_DETECTION_ENABLED;
+        },
         level() {
             return SENIORITY_LEVELS.find(l => l.value === this.$route.query.level) || null;
         },
@@ -553,6 +603,8 @@ const AssessmentComponent = {
             this.timeUpNote = '';
             this.checkInError = '';
             this.evaluation = null;
+            this.solutionPanel = null;
+            this.solutions = null;
             this.section = 'mc';
             this.mcIndex = 0;
             this.confirmingSubmit = false;
@@ -569,6 +621,9 @@ const AssessmentComponent = {
             this.genStatus = null;
             this.cancelling = false;
             this.conflict = false;
+            this.ready = false;
+            this.starting = false;
+            this.startError = '';
             this.stopGeneration();
             try {
                 // The server resumes a same-level job (200) or starts a new one (202).
@@ -596,7 +651,12 @@ const AssessmentComponent = {
             if (this.destroyed) return;
             this.genStatus = status;
             if (status.status === 'DONE') {
-                this.startAssessment();
+                // Stop polling and wait for the candidate: the clock starts only when they press Start.
+                this.stopGeneration();
+                this.ready = true;
+                this.startError = '';
+                this.liveMessage = 'Your assessment is ready';
+                this.$nextTick(() => this.$refs.startButton && this.$refs.startButton.focus());
             } else if (status.status === 'FAILED' || status.status === 'CANCELLED') {
                 this.error = status.message || (status.status === 'CANCELLED'
                     ? 'The assessment preparation was cancelled.' : 'Could not generate the assessment.');
@@ -627,24 +687,28 @@ const AssessmentComponent = {
             }
         },
         async startAssessment() {
-            if (this.destroyed) return;
+            if (this.destroyed || this.starting) return;
+            this.starting = true;
+            this.startError = '';
             try {
                 const response = await fetch('/api/assessment/start', { method: 'POST', credentials: 'include' });
                 if (this.handleUnauthorized(response)) return;
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) {
-                    this.error = data.message || 'Could not start the assessment.';
+                    this.startError = data.message || 'Could not start the assessment.';
                     return;
                 }
+                this.ready = false;
+                this.loading = false;
                 this.assessment = data;
                 this.mcAnswers = data.multipleChoiceQuestions.map(() => null);
                 this.codingAnswers = data.codingQuestions.map(q => q.starterCode || '');
                 this.applyTiming(data.timing);
             } catch (e) {
                 console.error('Assessment start error:', e);
-                this.error = 'Could not reach the server. Please try again.';
+                this.startError = 'Could not reach the server. Please try again.';
             } finally {
-                this.loading = false;
+                this.starting = false;
             }
         },
         async replaceGeneration() {
@@ -864,6 +928,7 @@ const AssessmentComponent = {
          * another window or application (window blur). Switching tab fires both events; this counts it once.
          */
         onFocusLost() {
+            if (!LEAVE_DETECTION_ENABLED) return;
             if (!this.timed || this.away || this.ownDialogOpen) return;
             this.away = true;
             this.awayStartedAt = Date.now();
@@ -875,6 +940,7 @@ const AssessmentComponent = {
         },
         /** The candidate is back: warn them, unless the assessment has ended meanwhile. */
         onFocusBack() {
+            if (!LEAVE_DETECTION_ENABLED) return;
             if (!this.away) return;
             this.away = false;
             this.reportFocus('back');
@@ -890,6 +956,7 @@ const AssessmentComponent = {
          * Runs while the page is in the background; the result is waiting when the candidate comes back.
          */
         async endForLeaving() {
+            if (!LEAVE_DETECTION_ENABLED) return;
             // A submit already running finishes the assessment by itself.
             if (this.endingForLeaving || this.submitting || !this.inProgress) return;
             this.endingForLeaving = true;
@@ -938,6 +1005,7 @@ const AssessmentComponent = {
          * only logged: reporting must never interrupt the assessment.
          */
         reportFocus(state) {
+            if (!LEAVE_DETECTION_ENABLED) return;
             const assessmentId = this.assessment.id;
             this.focusReports = this.focusReports
                 .then(() => fetch('/api/assessment/focus', {
@@ -1074,7 +1142,7 @@ const AssessmentComponent = {
          */
         onShortcut(event) {
             if (!this.assessment || this.section !== 'mc') return;
-            if (this.awayWarning || this.confirmingAdvance || this.advancing || this.endingForLeaving) return;
+            if (this.solutionPanel || this.awayWarning || this.confirmingAdvance || this.advancing || this.endingForLeaving) return;
             if (!event.key || event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return;
             const target = event.target;
             if (isTextTarget(target)) return;
@@ -1121,16 +1189,20 @@ const AssessmentComponent = {
     },
     mounted() {
         window.addEventListener('beforeunload', this.warnBeforeUnload);
-        window.addEventListener('blur', this.onFocusLost);
-        window.addEventListener('focus', this.onFocusBack);
+        if (LEAVE_DETECTION_ENABLED) {
+            window.addEventListener('blur', this.onFocusLost);
+            window.addEventListener('focus', this.onFocusBack);
+        }
         document.addEventListener('visibilitychange', this.onVisibilityChange);
         document.addEventListener('keydown', this.onShortcut);
     },
     unmounted() {
         this.destroyed = true;
         window.removeEventListener('beforeunload', this.warnBeforeUnload);
-        window.removeEventListener('blur', this.onFocusLost);
-        window.removeEventListener('focus', this.onFocusBack);
+        if (LEAVE_DETECTION_ENABLED) {
+            window.removeEventListener('blur', this.onFocusLost);
+            window.removeEventListener('focus', this.onFocusBack);
+        }
         document.removeEventListener('visibilitychange', this.onVisibilityChange);
         document.removeEventListener('keydown', this.onShortcut);
         this.stopPolling();

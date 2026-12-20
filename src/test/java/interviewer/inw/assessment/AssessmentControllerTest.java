@@ -63,7 +63,7 @@ class AssessmentControllerTest {
 
     @BeforeEach
     void startMidLevelAssessment() {
-        when(learningService.record(any(), any(), anyList(), anyList(), any(), any())).thenReturn(42L);
+        when(learningService.record(any(), any(), anyList(), anyList(), anyList(), any(), any())).thenReturn(42L);
 
         AssessmentView view = controller.begin(session, Seniority.MID, ASSESSMENT);
         assessmentId = view.id();
@@ -253,7 +253,7 @@ class AssessmentControllerTest {
         ResponseEntity<?> response = controller.submit(new SubmissionRequest(assessmentId, "text"), session, USER);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        verify(learningService, never()).record(any(), any(), anyList(), anyList(), any(), any());
+        verify(learningService, never()).record(any(), any(), anyList(), anyList(), anyList(), any(), any());
     }
 
     @Test
@@ -277,7 +277,8 @@ class AssessmentControllerTest {
         // 4 points per correct question; this test assessment has 3 questions, so 12 + 2 x 30 coding.
         assertThat(result.points()).isEqualTo(new AssessmentController.PointsView(8, 12, 30, 72));
         verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(),
-                eq(List.of("my code", "my second code")), eq(expected), eq(FocusLoss.NONE));
+                eq(List.of("my code", "my second code")),
+                eq(ASSESSMENT.codingQuestions()), eq(expected), eq(FocusLoss.NONE));
         verify(gradingService).gradeInBackground(42L, ASSESSMENT);
         assertThat(session.getAttribute("currentAssessment")).isNull();
     }
@@ -293,7 +294,7 @@ class AssessmentControllerTest {
 
         assertThat(result.late()).isTrue();
         assertThat(result.timeUsed().secondCoding()).isEqualTo(20 * 60);
-        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("my code", "")),
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("my code", "")), anyList(),
                 any(), any());
     }
 
@@ -329,6 +330,9 @@ class AssessmentControllerTest {
         assertThat(view.difficulty()).isEqualTo("Medium");
         assertThat(view.examples()).containsExactly(new AssessmentController.ExampleView("a = 1, b = 2", "3"));
         assertThat(view.starterCode()).isEqualTo("// starter");
+        // The reference solution only leaves the server after grading, through GET .../results/{id}/solutions.
+        String json = tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(assessment);
+        assertThat(json).doesNotContain("referenceSolution", "solution", "harness", "testCases");
         assertThat(AssessmentController.ExampleView.of(new GeneratedAssessment.Example("[1,2]", "3"),
                 List.of("a", "b")).input()).as("lines and names do not match").isEqualTo("[1,2]");
     }
@@ -357,7 +361,7 @@ class AssessmentControllerTest {
         SubmissionResult result = finish();
 
         assertThat(result.focusLoss()).isEqualTo(new FocusLoss(1, 30));
-        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), anyList(), any(),
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), anyList(), anyList(), any(),
                 eq(new FocusLoss(1, 30)));
         assertThat(session.getAttribute("assessmentFocus")).isNull();
     }
@@ -439,7 +443,7 @@ class AssessmentControllerTest {
         SectionSeconds expected = new SectionSeconds(5 * 60, 0, 0);
         assertThat(result.timeUsed()).isEqualTo(expected);
         assertThat(result.focusLoss().timesLeft()).isEqualTo(2);
-        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("", "")),
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("", "")), anyList(),
                 eq(expected), any());
         verify(gradingService).gradeInBackground(42L, ASSESSMENT);
         assertThat(session.getAttribute("currentAssessment")).isNull();
@@ -458,7 +462,7 @@ class AssessmentControllerTest {
 
         assertThat(result.endedByLeaving()).isTrue();
         assertThat(result.correctCount()).isEqualTo(3);
-        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("half done", "")),
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("half done", "")), anyList(),
                 eq(new SectionSeconds(0, 6 * 60, 0)), any());
     }
 
@@ -474,7 +478,7 @@ class AssessmentControllerTest {
                 new AdvanceRequest(assessmentId, "coding2", null, "second"), session, USER));
 
         assertThat(result.endedByLeaving()).isTrue();
-        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("first", "second")),
+        verify(learningService).record(eq("alice"), eq(Seniority.MID), anyList(), eq(List.of("first", "second")), anyList(),
                 any(), any());
     }
 

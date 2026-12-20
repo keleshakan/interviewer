@@ -263,7 +263,8 @@ public class AssessmentController {
 
         // Saved before clearing the session, so a failed save can be retried by submitting again.
         Long resultId = learningService.record(principal.getName(), stored.level(), graded,
-                List.of(orEmpty(stored.codingAnswer()), secondCodingAnswer), timeUsed, focusLoss);
+                List.of(orEmpty(stored.codingAnswer()), secondCodingAnswer),
+                assessment.codingQuestions(), timeUsed, focusLoss);
         session.removeAttribute(SESSION_KEY);
         session.removeAttribute(FOCUS_KEY);
         // Runs after the result is committed; the page polls GET /api/assessment/results/{id}/evaluation.

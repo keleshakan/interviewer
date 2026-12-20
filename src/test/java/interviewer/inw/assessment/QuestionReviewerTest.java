@@ -62,7 +62,7 @@ class QuestionReviewerTest {
         });
 
         List<List<String>> flags = new QuestionReviewer(llm).review(Seniority.MID,
-                List.of(question(1), question(2), question(3)), new Random(3));
+                List.of(question(1), question(2), question(3)), new Random(3)).orElseThrow();
 
         assertThat(flags.get(0)).isEmpty();
         assertThat(flags.get(1)).containsExactly("more than one answer can be defended as correct");
@@ -74,15 +74,27 @@ class QuestionReviewerTest {
     }
 
     @Test
-    void aFailedOrIncompleteReviewFlagsNothing() {
+    void aUsageLimitDuringTheReviewIsNotSwallowed() {
+        List<LlmMultipleChoice> questions = List.of(question(1), question(2));
+        QuestionReviewer reviewer = new QuestionReviewer(new FakeLlm(prompt -> {
+            throw new interviewer.inw.llm.LlmUsageLimitException("limit");
+        }));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> reviewer.review(Seniority.MID, questions, new Random(1)))
+                .isInstanceOf(interviewer.inw.llm.LlmUsageLimitException.class);
+    }
+
+    @Test
+    void aFailedOrIncompleteReviewIsReportedAsNotCompleted() {
         List<LlmMultipleChoice> questions = List.of(question(1), question(2));
 
         assertThat(new QuestionReviewer(new FakeLlm(prompt -> {
             throw new LlmException("down");
-        })).review(Seniority.MID, questions, new Random(1))).containsExactly(List.of(), List.of());
+        })).review(Seniority.MID, questions, new Random(1))).isEmpty();
         assertThat(new QuestionReviewer(new FakeLlm(prompt -> new LlmReviews(
                 List.of(new LlmReview("r", "A", List.of(), false, true))))).review(Seniority.MID, questions, new Random(1)))
-                .containsExactly(List.of(), List.of());
+                .isEmpty();
+        assertThat(QuestionReviewer.noFlags(2)).containsExactly(List.of(), List.of());
     }
 
     /** The letter the review prompt shows {@code option} under, in question {@code number}. */

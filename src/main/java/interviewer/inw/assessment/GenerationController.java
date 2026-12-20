@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.security.Principal;
 import java.util.Map;
 import java.util.Optional;
 
@@ -34,14 +35,19 @@ public class GenerationController {
         this.jobs = jobs;
     }
 
-    /** 202 for a new job, 200 when the session's job of this level is resumed (for example after a refresh). */
+    /**
+     * 202 for a new job (already DONE with source BANK when the question bank could build it), 200 when the session's
+     * job of this level is resumed (for example after a refresh).
+     */
     @PostMapping
-    public ResponseEntity<?> start(@RequestParam String level, HttpSession session) {
+    public ResponseEntity<?> start(@RequestParam String level, HttpSession session, Principal principal) {
         Seniority seniority = Seniority.fromValue(level).orElse(null);
         if (seniority == null) {
             return ResponseEntity.badRequest().body(Map.of("message", "Unknown seniority level: " + level));
         }
-        GenerationJobs.Start started = jobs.start(seniority, (String) session.getAttribute(SESSION_KEY));
+        // The user's name decides which bank questions are new to them.
+        GenerationJobs.Start started = jobs.start(seniority, principal == null ? null : principal.getName(),
+                (String) session.getAttribute(SESSION_KEY));
         return switch (started.outcome()) {
             case CREATED -> {
                 session.setAttribute(SESSION_KEY, started.status().jobId());

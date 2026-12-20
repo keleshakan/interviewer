@@ -20,6 +20,8 @@ class EnumCheckConstraintsTest {
         jdbc.execute("CREATE TABLE answer_evaluations (type VARCHAR(20), status VARCHAR(20), "
                 + "CONSTRAINT answer_evaluations_type_check CHECK (type IN ('CODING', 'CLASSIC')))");
         jdbc.execute("CREATE TABLE assessment_results (seniority VARCHAR(20))");
+        jdbc.execute("CREATE TABLE bank_mc_questions (seniority VARCHAR(20))");
+        jdbc.execute("CREATE TABLE bank_coding_questions (seniority VARCHAR(20))");
         assertThatThrownBy(() -> jdbc.update(
                 "INSERT INTO answer_evaluations (type, status) VALUES ('SECOND_CODING', 'PENDING')"))
                 .isInstanceOf(DataIntegrityViolationException.class);
@@ -35,6 +37,11 @@ class EnumCheckConstraintsTest {
                 "INSERT INTO answer_evaluations (type, status) VALUES ('CODING', 'LOST')"))
                 .isInstanceOf(DataIntegrityViolationException.class);
         jdbc.update("INSERT INTO assessment_results (seniority) VALUES ('SENIOR')");
+        for (String table : new String[] {"bank_mc_questions", "bank_coding_questions"}) {
+            jdbc.update("INSERT INTO " + table + " (seniority) VALUES ('MID')");
+            assertThatThrownBy(() -> jdbc.update("INSERT INTO " + table + " (seniority) VALUES ('EXPERT')"))
+                    .isInstanceOf(DataIntegrityViolationException.class);
+        }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM answer_evaluations", Integer.class)).isEqualTo(2);
     }
 

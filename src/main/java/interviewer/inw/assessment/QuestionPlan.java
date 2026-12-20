@@ -64,15 +64,62 @@ record QuestionPlan(
     }
 
     /** A coding question: a LeetCode-style problem of {@code difficulty} built on {@code pattern}. */
-    record CodingPlan(String difficulty, String pattern) {
+    record CodingPlan(String difficulty, CodingPatterns.CodingPattern pattern) {
     }
 
     static QuestionPlan random(Seniority seniority, Random random) {
+        return random(seniority, random, Set.of());
+    }
+
+    static QuestionPlan random(Seniority seniority, Random random, Set<String> reservedTopics) {
+        return random(seniority, random, reservedTopics, AssessmentPart.all());
+    }
+
+    /**
+     * Whether the {@code live} groups can still get different topics when {@code reservedTopics} are taken by stored
+     * questions: the story and concept questions need any free topic, the code questions a free topic that one of the
+     * level's code themes is about. Lets the caller test a hybrid before any model call.
+     */
+    static boolean canPlan(Seniority seniority, Set<String> reservedTopics, Set<AssessmentPart> live) {
+        Set<String> free = new HashSet<>(AssessmentSchema.TOPICS);
+        free.removeAll(reservedTopics);
+        int needed = 0;
+        if (live.contains(AssessmentPart.CODE)) {
+            long themed = CodeThemes.forLevel(seniority).stream().map(CodeThemes.CodeTheme::topic)
+                    .filter(free::contains).distinct().count();
+            if (themed < AssessmentSchema.CODE_QUESTIONS) {
+                return false;
+            }
+            needed += AssessmentSchema.CODE_QUESTIONS;
+        }
+        if (live.contains(AssessmentPart.STORY)) {
+            needed += AssessmentSchema.STORY_QUESTIONS;
+        }
+        if (live.contains(AssessmentPart.CONCEPT)) {
+            needed += AssessmentSchema.CONCEPT_QUESTIONS;
+        }
+        return free.size() >= needed;
+    }
+
+    /**
+     * A plan for the {@code live} groups only (the others are empty), none of whose questions uses a reserved topic,
+     * so the topics of the whole assessment stay different when stored questions fill the other groups.
+     *
+     * @throws IllegalStateException when too few topics are left (see {@link #canPlan})
+     */
+    static QuestionPlan random(Seniority seniority, Random random, Set<String> reservedTopics,
+                               Set<AssessmentPart> live) {
+        if (!canPlan(seniority, reservedTopics, live)) {
+            throw new IllegalStateException("Too few topics are left to plan the questions that must be written.");
+        }
+        boolean withStories = live.contains(AssessmentPart.STORY);
+        boolean withCode = live.contains(AssessmentPart.CODE);
+        boolean withConcepts = live.contains(AssessmentPart.CONCEPT);
         List<String> settings = shuffled(SETTINGS, random);
         List<String> roles = shuffled(ROLES, random);
         List<String> companies = shuffled(RealNames.INVENTED, random);
         // Every story gets a different kind, and an opening that suits its kind and no other story has.
-        List<Kind> storyKinds = shuffled(QuestionKinds.STORY, random).subList(0, STORIES);
+        List<Kind> storyKinds = withStories ? shuffled(QuestionKinds.STORY, random).subList(0, STORIES) : List.of();
         List<String> openings = new ArrayList<>();
         for (Kind kind : storyKinds) {
             openings.add(Stream.concat(shuffled(kind.openings(), random).stream(),
@@ -81,42 +128,52 @@ record QuestionPlan(
                     .findFirst()
                     .orElseThrow());
         }
-        List<Story> stories = IntStream.range(0, STORIES)
+        List<Story> stories = IntStream.range(0, storyKinds.size())
                 .mapToObj(i -> new Story(settings.get(i), companies.get(i), roles.get(i), openings.get(i)))
                 .toList();
 
-        // Code questions go first: each takes a theme for this level with a topic no other code question has, and a
-        // different kind; at most one of them asks what is wrong (a bug or a fix).
-        List<Kind> codeKinds = new ArrayList<>();
-        for (Kind kind : shuffled(QuestionKinds.CODE, random)) {
-            boolean secondWhatIsWrong = kind.asksWhatIsWrong() && codeKinds.stream().anyMatch(Kind::asksWhatIsWrong);
-            if (codeKinds.size() < AssessmentSchema.CODE_QUESTIONS && !secondWhatIsWrong) {
-                codeKinds.add(kind);
-            }
-        }
+        // Code questions go first: each takes a theme for this level with a topic no other code question has (and
+        // none that stored questions already use), and a different kind; at most one of them asks what is wrong.
         List<CodeQuestion> codeQuestions = new ArrayList<>();
         Set<String> usedTopics = new HashSet<>();
-        for (CodeThemes.CodeTheme theme : shuffled(CodeThemes.forLevel(seniority), random)) {
-            if (codeQuestions.size() < AssessmentSchema.CODE_QUESTIONS && usedTopics.add(theme.topic())) {
-                codeQuestions.add(new CodeQuestion(theme.topic(), codeKinds.get(codeQuestions.size()),
-                        theme.description()));
+        if (withCode) {
+            List<Kind> codeKinds = new ArrayList<>();
+            for (Kind kind : shuffled(QuestionKinds.CODE, random)) {
+                boolean secondWhatIsWrong = kind.asksWhatIsWrong()
+                        && codeKinds.stream().anyMatch(Kind::asksWhatIsWrong);
+                if (codeKinds.size() < AssessmentSchema.CODE_QUESTIONS && !secondWhatIsWrong) {
+                    codeKinds.add(kind);
+                }
+            }
+            for (CodeThemes.CodeTheme theme : shuffled(CodeThemes.forLevel(seniority), random)) {
+                if (codeQuestions.size() < AssessmentSchema.CODE_QUESTIONS && !reservedTopics.contains(theme.topic())
+                        && usedTopics.add(theme.topic())) {
+                    codeQuestions.add(new CodeQuestion(theme.topic(), codeKinds.get(codeQuestions.size()),
+                            theme.description()));
+                }
             }
         }
 
         // The other questions share the remaining topics.
         List<String> topics = new ArrayList<>(shuffled(AssessmentSchema.TOPICS, random));
         topics.removeAll(usedTopics);
-        int storyCount = AssessmentSchema.STORY_QUESTIONS;
+        topics.removeAll(reservedTopics);
+        int storyCount = withStories ? AssessmentSchema.STORY_QUESTIONS : 0;
         List<StoryQuestion> storyQuestions = IntStream.range(0, storyCount)
                 .mapToObj(i -> new StoryQuestion(topics.get(i), storyKinds.get(i), stories.get(i)))
                 .toList();
-        List<Kind> conceptKinds = shuffled(QuestionKinds.CONCEPT, random);
-        List<ConceptQuestion> conceptQuestions = IntStream.range(0, AssessmentSchema.CONCEPT_QUESTIONS)
-                .mapToObj(i -> new ConceptQuestion(topics.get(storyCount + i), conceptKinds.get(i % conceptKinds.size())))
-                .toList();
+        List<ConceptQuestion> conceptQuestions = List.of();
+        if (withConcepts) {
+            List<Kind> conceptKinds = shuffled(QuestionKinds.CONCEPT, random);
+            conceptQuestions = IntStream.range(0, AssessmentSchema.CONCEPT_QUESTIONS)
+                    .mapToObj(i -> new ConceptQuestion(topics.get(storyCount + i),
+                            conceptKinds.get(i % conceptKinds.size())))
+                    .toList();
+        }
         // Every coding question gets a different pattern, so the two problems need different techniques.
         String difficulty = CodingPatterns.difficulty(seniority);
-        List<CodingPlan> codingQuestions = shuffled(CodingPatterns.forLevel(seniority), random).stream()
+        List<CodingPlan> codingQuestions = !live.contains(AssessmentPart.CODING) ? List.of()
+                : shuffled(CodingPatterns.forLevel(seniority), random).stream()
                 .limit(AssessmentSchema.CODING_QUESTIONS)
                 .map(pattern -> new CodingPlan(difficulty, pattern))
                 .toList();
@@ -143,7 +200,8 @@ record QuestionPlan(
             text.append("storyQuestions, in this order:\n");
             for (int n = 0; n < stories.size(); n++) {
                 StoryQuestion q = storyQuestions.get(stories.get(n));
-                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". ").append(describe(q.kind()))
+                text.append(n + 1).append(". Topic: ").append(q.topic()).append('.').append(cover(q.topic()))
+                        .append(' ').append(describe(q.kind()))
                         .append(' ').append(q.story().describe()).append('\n');
             }
         }
@@ -159,8 +217,8 @@ record QuestionPlan(
             text.append("conceptQuestions, in this order:\n");
             for (int n = 0; n < concepts.size(); n++) {
                 ConceptQuestion q = conceptQuestions.get(concepts.get(n));
-                text.append(n + 1).append(". Topic: ").append(q.topic()).append(". ").append(describe(q.kind()))
-                        .append('\n');
+                text.append(n + 1).append(". Topic: ").append(q.topic()).append('.').append(cover(q.topic()))
+                        .append(' ').append(describe(q.kind())).append('\n');
             }
         }
         return text.toString();
@@ -172,9 +230,14 @@ record QuestionPlan(
         for (int i = 0; i < codingQuestions.size(); i++) {
             CodingPlan q = codingQuestions.get(i);
             text.append(i + 1).append(". An original ").append(q.difficulty())
-                    .append(" LeetCode-style problem whose solution uses ").append(q.pattern()).append(".\n");
+                    .append(" LeetCode-style problem whose solution uses ").append(q.pattern().description()).append(".\n");
         }
         return text.toString();
+    }
+
+    /** " Cover: guide" for topics that have a guide, else nothing (the model knows the older topics well). */
+    private static String cover(String topic) {
+        return TopicGuides.of(topic).map(guide -> " Cover: " + guide).orElse("");
     }
 
     /** "Kind: name: instruction." */

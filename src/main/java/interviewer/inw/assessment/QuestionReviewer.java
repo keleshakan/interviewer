@@ -2,6 +2,7 @@ package interviewer.inw.assessment;
 
 import interviewer.inw.assessment.AssessmentGenerator.LlmMultipleChoice;
 import interviewer.inw.llm.LlmClient;
+import interviewer.inw.llm.LlmUsageLimitException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -10,6 +11,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 
@@ -41,9 +43,11 @@ final class QuestionReviewer {
     }
 
     /**
-     * @return for every question, in order, why it should be rewritten; an empty list when it looks fine
+     * @return for every question, in order, why it should be rewritten (an empty list when it looks fine); empty
+     * when the review failed or was incomplete, so a caller that needs checked questions can tell that from
+     * "reviewed, no flags" ({@code .orElseGet(() -> noFlags(n))} for one that does not)
      */
-    List<List<String>> review(Seniority level, List<LlmMultipleChoice> questions, Random random) {
+    Optional<List<List<String>>> review(Seniority level, List<LlmMultipleChoice> questions, Random random) {
         List<List<String>> options = questions.stream().map(q -> shuffledOptions(q, random)).toList();
         LlmReviews result;
         try {
@@ -51,15 +55,17 @@ final class QuestionReviewer {
                     AssessmentSchema.review(questions.size()), MAX_REVIEW_TOKENS), LlmReviews.class);
         } catch (GenerationCancelledException e) {
             throw e;
+        } catch (LlmUsageLimitException e) {
+            throw e; // not a flaky review: callers that stop at the limit (the bank job) must see it
         } catch (RuntimeException e) {
             // A cancel interrupts the model call, which then fails like any other call: that must stop the job.
             GenerationCancelledException.throwIfInterrupted();
             log.warn("Reviewing the questions failed; they are used unreviewed", e);
-            return noFlags(questions.size());
+            return Optional.empty();
         }
         if (result == null || result.reviews() == null || result.reviews().size() != questions.size()) {
             log.warn("The question review was incomplete; the questions are used unreviewed");
-            return noFlags(questions.size());
+            return Optional.empty();
         }
         List<List<String>> flags = new ArrayList<>();
         for (int i = 0; i < questions.size(); i++) {
@@ -74,7 +80,7 @@ final class QuestionReviewer {
             }
             flags.add(reasons);
         }
-        return flags;
+        return Optional.of(flags);
     }
 
     /** Why the review flags a question whose options were shown in this order; empty when it does not. */
@@ -151,7 +157,7 @@ final class QuestionReviewer {
         return text.toString();
     }
 
-    private static List<List<String>> noFlags(int count) {
+    static List<List<String>> noFlags(int count) {
         return Collections.nCopies(count, List.of());
     }
 
