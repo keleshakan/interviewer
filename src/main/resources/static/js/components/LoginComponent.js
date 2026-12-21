@@ -4,7 +4,7 @@ const LoginComponent = {
             <div class="auth-card">
                 <div class="auth-header">
                     <h1>Interviewer</h1>
-                    <p class="subtitle">Coding Challenge Platform</p>
+                    <p class="subtitle">Java Assessment Platform</p>
                 </div>
 
                 <form @submit.prevent="handleLogin">

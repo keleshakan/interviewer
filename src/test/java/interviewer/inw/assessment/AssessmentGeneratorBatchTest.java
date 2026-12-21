@@ -1,10 +1,7 @@
 package interviewer.inw.assessment;
 
 import interviewer.inw.assessment.AssessmentGenerator.LlmCodeQuestion;
-import interviewer.inw.assessment.AssessmentGenerator.LlmCodingQuestion;
-import interviewer.inw.assessment.AssessmentGenerator.LlmCodingSet;
 import interviewer.inw.assessment.AssessmentGenerator.LlmConceptQuestion;
-import interviewer.inw.assessment.AssessmentGenerator.LlmExample;
 import interviewer.inw.assessment.AssessmentGenerator.LlmMultipleChoiceSet;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStory;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStoryQuestion;
@@ -42,7 +39,6 @@ class AssessmentGeneratorBatchTest {
             .mapToObj(i -> plainCode("C" + i)).toList());
     private final List<LlmConceptQuestion> concepts = new ArrayList<>(IntStream.rangeClosed(1, 4)
             .mapToObj(i -> concept("K" + i)).toList());
-    private List<LlmCodingQuestion> coding = List.of();
     private boolean reviewFails;
     private Runnable onWrite;
 
@@ -63,7 +59,6 @@ class AssessmentGeneratorBatchTest {
         assertThat(batch.kind()).isEqualTo(GeneratedBatch.Kind.STORY);
         assertThat(batch.written()).isEqualTo(3);
         assertThat(batch.reviewFailed()).isFalse();
-        assertThat(batch.coding()).isEmpty();
         assertThat(batch.mc()).extracting(GeneratedBatch.CheckedQuestion::question).containsExactly("S1?", "S2?", "S3?");
         GeneratedBatch.CheckedQuestion first = batch.mc().getFirst();
         assertThat(first.group()).isEqualTo("story");
@@ -150,26 +145,6 @@ class AssessmentGeneratorBatchTest {
     }
 
     @Test
-    void aCodingBatchKeepsOnlyQuestionsWithTestsInOneCall() {
-        QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(5));
-        coding = List.of(codingQuestion("Sum", "class Solution {}"), codingQuestion("Product", null));
-        List<GenerationStage> stages = new ArrayList<>();
-        AssessmentGenerator generator = new AssessmentGenerator(llm, new CountingRunner(), true);
-
-        GeneratedBatch batch = generator.generateBatch(Seniority.MID, GeneratedBatch.Kind.CODING, plan, stages::add);
-
-        assertThat(schemaNames()).containsExactly("coding");
-        assertThat(stages).containsExactly(GenerationStage.WRITING_CODING, GenerationStage.TESTING_CODING);
-        assertThat(batch.written()).isEqualTo(2);
-        assertThat(batch.mc()).isEmpty();
-        assertThat(batch.coding()).hasSize(1);
-        GeneratedBatch.CheckedCoding kept = batch.coding().getFirst();
-        assertThat(kept.pattern()).isEqualTo(plan.codingQuestions().getFirst().pattern().name());
-        assertThat(kept.question().title()).isEqualTo("Sum");
-        assertThat(kept.question().testCases().size()).isGreaterThanOrEqualTo(AssessmentGenerator.MIN_TESTS);
-    }
-
-    @Test
     void aCancelFromTheProgressCallbackIsNotSwallowed() {
         GenerationProgress cancelAtReview = stage -> {
             if (stage == GenerationStage.REVIEWING) {
@@ -230,8 +205,8 @@ class AssessmentGeneratorBatchTest {
                 .mapToObj(i -> new QuestionPlan.CodeQuestion(plan.codeQuestions().get(i).topic(),
                         QuestionKinds.byName(kinds.get(i)), plan.codeQuestions().get(i).theme()))
                 .toList();
-        return new QuestionPlan(plan.storyQuestions(), codeQuestions, plan.conceptQuestions(),
-                plan.codingQuestions());
+        return new QuestionPlan(plan.storyQuestions(), codeQuestions, plan.conceptQuestions(), plan.codeReview(),
+                plan.design());
     }
 
     private Object answer(LlmClient.Prompt prompt) {
@@ -247,10 +222,6 @@ class AssessmentGeneratorBatchTest {
             case "multiple_choice_concepts" -> {
                 write();
                 return new LlmMultipleChoiceSet(null, null, List.copyOf(concepts));
-            }
-            case "coding" -> {
-                write();
-                return new LlmCodingSet(coding);
             }
             case "review" -> {
                 if (reviewFails) {
@@ -282,28 +253,6 @@ class AssessmentGeneratorBatchTest {
         keys.put(id, answers[0]);
         return new LlmCodeQuestion("Java Language", "predict the output", snippet, id + "?", "the printed output",
                 "Because.", answers[0], wrong(id, answers));
-    }
-
-    private static LlmCodingQuestion codingQuestion(String title, String reference) {
-        return new LlmCodingQuestion(title, "Return a + b.", List.of("a", "b"),
-                List.of(new LlmExample("1\n2", "3")), "small", "class Solution {}", reference,
-                reference == null ? null : "public class Main {}", List.of("3\n4", "5\n6", "7\n8"));
-    }
-
-    /** Runs nothing: each input's output is its position, so the outputs are all different. */
-    private static final class CountingRunner extends CodeRunner {
-
-        @Override
-        public boolean isAvailable() {
-            return true;
-        }
-
-        @Override
-        public Execution execute(String source, List<String> inputs) {
-            return new Execution(null, IntStream.range(0, inputs.size())
-                    .mapToObj(i -> new RunResult(Status.OK, "out" + i, ""))
-                    .toList());
-        }
     }
 
     private static LlmStoryQuestion story(String id) {

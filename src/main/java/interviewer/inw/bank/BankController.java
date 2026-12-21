@@ -27,7 +27,7 @@ import java.util.Map;
 public class BankController {
 
     /** @param levels "junior", "mid" or "senior"; targets are optional, null means until stopped */
-    public record StartRequest(List<String> levels, Integer targetMcPerLevel, Integer targetCodingPerLevel,
+    public record StartRequest(List<String> levels, Integer targetMcPerLevel,
                                Boolean acknowledgeNoGauge) {
     }
 
@@ -61,7 +61,7 @@ public class BankController {
                             + ". Choose junior, mid or senior.")));
         }
         BankGenerationStatus status = generation.start(new BankRunOptions(levels, request.targetMcPerLevel(),
-                request.targetCodingPerLevel(), Boolean.TRUE.equals(request.acknowledgeNoGauge())));
+                Boolean.TRUE.equals(request.acknowledgeNoGauge())));
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(status);
     }
 

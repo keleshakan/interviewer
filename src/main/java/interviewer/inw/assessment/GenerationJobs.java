@@ -190,11 +190,10 @@ public class GenerationJobs {
         job.completed(picked.assessment(), picked.refs(), GenerationJob.Source.BANK, clock.instant());
         synchronized (this) {
             jobs.put(job.id(), job);
-            log.info("Built a {} assessment from the bank in {} ms ({} multiple-choice and {} coding questions from "
-                            + "the bank, 0 generated, {} served before)", level.value(),
+            log.info("Built a {} assessment from the bank in {} ms ({} multiple-choice questions, the code review and "
+                            + "the design question from the bank, 0 generated, {} served before)", level.value(),
                     Duration.between(began, clock.instant()).toMillis(),
-                    picked.assessment().multipleChoiceQuestions().size(),
-                    picked.assessment().codingQuestions().size(), picked.seen());
+                    picked.assessment().multipleChoiceQuestions().size(), picked.seen());
             return Optional.of(new Start(Outcome.CREATED, status(job)));
         }
     }

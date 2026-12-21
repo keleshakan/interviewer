@@ -5,12 +5,12 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
- * Rejects untrusted Java source (candidate code, the model's reference solution and harness) that uses APIs a
- * test program never needs: processes, files, network, reflection and code loading, or changes to the JVM.
+ * Rejects untrusted Java source (the snippets of the model's multiple-choice questions) that uses APIs a test
+ * program never needs: processes, files, network, reflection and code loading, or changes to the JVM.
  * <p>
  * Defence in depth only: a determined attacker can still find gaps, which is why {@link CodeRunner} can also run
- * code in a container. Callers check the untrusted parts, not the assembled program, because the server's own
- * {@code Judge} helper uses {@code java.lang.reflect.Array}.
+ * code in a container. Callers check the untrusted parts, not the assembled program, because a wrapper the server
+ * adds may use APIs the snippet itself must not.
  */
 public final class SourceGuard {
 

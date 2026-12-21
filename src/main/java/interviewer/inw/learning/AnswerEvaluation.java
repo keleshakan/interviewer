@@ -4,7 +4,10 @@ import jakarta.persistence.*;
 
 import java.time.Instant;
 
-/** The candidate's answer to one coding question (older results: or the classic question), and its grade. */
+/**
+ * The candidate's answer to the code review or the design question, and its grade. Older results hold coding (and
+ * classic) answers here; their coding-only columns stay for them.
+ */
 @Entity
 @Table(name = "answer_evaluations")
 public class AnswerEvaluation {
@@ -34,26 +37,34 @@ public class AnswerEvaluation {
     @Column(columnDefinition = "TEXT")
     private String feedback;
 
-    /** Coding only: test cases passed and run; null when the code was not tested. */
+    /** Older coding answers only: test cases passed and run; null when the code was not tested. */
     private Integer testsPassed;
 
     private Integer testsTotal;
 
-    /** Coding only: the AI's 0-10 rating of the code. */
+    /** Older coding answers only: the AI's 0-10 rating of the code. */
     private Integer qualityScore;
 
     private Instant gradedAt;
 
-    // Coding only: a snapshot of the problem and the reference solution for the solution panel, taken when the
-    // result is saved. Nullable: results from before 2026-12-20 have none. Never holds the harness or hidden tests.
+    // The question as it was asked, as JSON, including what is hidden until grading (the planted issues or the
+    // rubric), so the result page can show it afterwards. Older coding answers hold their problem here instead.
+    // Nullable: results from before 2026-12-20 have none.
     @Column(columnDefinition = "TEXT")
     private String problemJson;
 
     @Column(columnDefinition = "TEXT")
     private String referenceSolution;
 
-    /** Whether the question had tests, so the reference was run before; null in older results. */
+    /** Older coding answers only: whether the question had tests, so the reference was run before. */
     private Boolean solutionVerified;
+
+    /**
+     * What the grading found for each planted issue or rubric point, as JSON (see {@code grading.OpenGrading}); null
+     * until graded, and in older results.
+     */
+    @Column(columnDefinition = "TEXT")
+    private String detailsJson;
 
     protected AnswerEvaluation() {
     }
@@ -74,17 +85,15 @@ public class AnswerEvaluation {
         this.gradedAt = Instant.now();
     }
 
-    public void completeCoding(int score, String feedback, Integer testsPassed, Integer testsTotal, Integer qualityScore) {
+    /** Graded: {@code detailsJson} says what was found for each planted issue or rubric point. */
+    public void completeOpen(int score, String feedback, String detailsJson) {
         complete(score, feedback);
-        this.testsPassed = testsPassed;
-        this.testsTotal = testsTotal;
-        this.qualityScore = qualityScore;
+        this.detailsJson = detailsJson;
     }
 
-    public void attachSolution(String problemJson, String referenceSolution, Boolean verified) {
-        this.problemJson = problemJson;
-        this.referenceSolution = referenceSolution;
-        this.solutionVerified = verified;
+    /** Keeps the question as it was asked, so the result page can show it with the grading. */
+    public void attachQuestion(String questionJson) {
+        this.problemJson = questionJson;
     }
 
     public void fail() {
@@ -142,6 +151,10 @@ public class AnswerEvaluation {
 
     public String getReferenceSolution() {
         return referenceSolution;
+    }
+
+    public String getDetailsJson() {
+        return detailsJson;
     }
 
     public Boolean getSolutionVerified() {

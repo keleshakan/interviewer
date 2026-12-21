@@ -1,6 +1,5 @@
 package interviewer.inw.bank;
 
-import interviewer.inw.assessment.GeneratedAssessment;
 import interviewer.inw.assessment.Seniority;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,7 +18,7 @@ import java.util.Map;
 
 /**
  * Saves checked questions and counts what is saved. A question is dropped when the bank already has it, by exact
- * text or by a near copy of the same level and topic (or pattern).
+ * text or by a near copy of the same level and topic.
  *
  * <p>Not transactional as a whole on purpose: every item is saved in its own transaction, because on PostgreSQL one
  * failed insert (for example a duplicate that slipped in between the check and the insert) would otherwise abort the
@@ -28,8 +27,6 @@ import java.util.Map;
 @Service
 public class QuestionBank {
 
-    /** The fewest hidden tests a coding question needs to be graded reliably. */
-    static final int MIN_TESTS = 3;
     static final String SOURCE_BANK_JOB = "BANK_JOB";
     private static final List<String> GROUPS = List.of("story", "code", "concept");
     private static final int WRONG_ANSWERS = 3;
@@ -37,14 +34,12 @@ public class QuestionBank {
     private static final Logger log = LoggerFactory.getLogger(QuestionBank.class);
 
     private final BankMultipleChoiceRepository multipleChoice;
-    private final BankCodingQuestionRepository coding;
     private final Clock clock;
     private final String model;
 
-    public QuestionBank(BankMultipleChoiceRepository multipleChoice, BankCodingQuestionRepository coding, Clock clock,
+    public QuestionBank(BankMultipleChoiceRepository multipleChoice, Clock clock,
                         @Value("${llm.model}") String model) {
         this.multipleChoice = multipleChoice;
-        this.coding = coding;
         this.clock = clock;
         this.model = model;
     }
@@ -82,52 +77,11 @@ public class QuestionBank {
         return new SaveResult(saved, duplicates);
     }
 
-    public SaveResult saveCoding(Seniority level, List<CodingItem> items) {
-        int saved = 0;
-        int duplicates = 0;
-        for (CodingItem item : items) {
-            if (!usable(item)) {
-                log.warn("Skipped a coding question that is incomplete or has fewer than {} tests", MIN_TESTS);
-                continue;
-            }
-            GeneratedAssessment.CodingQuestion question = item.question();
-            String hash = ContentHash.coding(question.title(), question.description());
-            if (coding.existsByContentHash(hash) || nearCopy(level, item)) {
-                duplicates++;
-                continue;
-            }
-            try {
-                coding.save(new BankCodingQuestion(level, item.pattern(), question, hash, SOURCE_BANK_JOB, model,
-                        clock.instant()));
-                saved++;
-            } catch (DataIntegrityViolationException e) {
-                if (coding.existsByContentHash(hash)) {
-                    duplicates++;
-                } else {
-                    log.warn("A coding question could not be saved: {}", e.getClass().getSimpleName());
-                }
-            }
-        }
-        log.info("Saved {} of {} coding questions for {}", saved, items.size(), level);
-        return new SaveResult(saved, duplicates);
-    }
-
     private static boolean usable(McItem item) {
         return item != null && present(item.group()) && present(item.kind()) && present(item.topic())
                 && present(item.question()) && present(item.explanation())
                 && item.options() != null && item.options().size() == 1 + WRONG_ANSWERS
                 && item.options().stream().allMatch(QuestionBank::present);
-    }
-
-    private static boolean usable(CodingItem item) {
-        if (item == null || item.question() == null || !present(item.pattern())) {
-            return false;
-        }
-        GeneratedAssessment.CodingQuestion q = item.question();
-        return present(q.title()) && present(q.difficulty()) && present(q.description())
-                && present(q.starterCode()) && present(q.harness()) && present(q.referenceSolution())
-                && q.parameterNames() != null && q.examples() != null
-                && q.testCases() != null && q.testCases().size() >= MIN_TESTS;
     }
 
     private static boolean present(String text) {
@@ -139,12 +93,6 @@ public class QuestionBank {
         return multipleChoice.findTop300BySeniorityAndTopicAndRetiredFalseOrderByIdDesc(level, item.topic()).stream()
                 .anyMatch(known -> NearDuplicates.similar(text,
                         joined(known.getScenario(), known.getCode(), known.getQuestion())));
-    }
-
-    private boolean nearCopy(Seniority level, CodingItem item) {
-        String text = joined(item.question().title(), item.question().description());
-        return coding.findTop300BySeniorityAndPatternAndRetiredFalseOrderByIdDesc(level, item.pattern()).stream()
-                .anyMatch(known -> NearDuplicates.similar(text, joined(known.getTitle(), known.getDescription())));
     }
 
     private static String joined(String... parts) {
@@ -162,19 +110,16 @@ public class QuestionBank {
     public BankCounts counts() {
         Map<Seniority, int[]> perLevel = new EnumMap<>(Seniority.class);
         for (Object[] row : multipleChoice.countByLevelGroupAndTopic()) {
-            int[] counts = perLevel.computeIfAbsent((Seniority) row[0], key -> new int[4]);
+            int[] counts = perLevel.computeIfAbsent((Seniority) row[0], key -> new int[GROUPS.size()]);
             int group = GROUPS.indexOf((String) row[1]);
             if (group >= 0) {
                 counts[group] += ((Number) row[3]).intValue();
             }
         }
-        for (Object[] row : coding.countByLevelAndPattern()) {
-            perLevel.computeIfAbsent((Seniority) row[0], key -> new int[4])[3] += ((Number) row[2]).intValue();
-        }
         Map<Seniority, BankCounts.Level> levels = new EnumMap<>(Seniority.class);
         for (Seniority level : Seniority.values()) {
-            int[] c = perLevel.getOrDefault(level, new int[4]);
-            levels.put(level, new BankCounts.Level(c[0], c[1], c[2], c[3]));
+            int[] c = perLevel.getOrDefault(level, new int[GROUPS.size()]);
+            levels.put(level, new BankCounts.Level(c[0], c[1], c[2]));
         }
         return new BankCounts(levels);
     }
@@ -183,10 +128,8 @@ public class QuestionBank {
     @Transactional(readOnly = true)
     public BankStats stats() {
         List<Object[]> mcRows = multipleChoice.countByLevelGroupAndTopic();
-        List<Object[]> codingRows = coding.countByLevelAndPattern();
         List<BankStats.LevelStats> levels = new ArrayList<>();
         int totalMc = 0;
-        int totalCoding = 0;
         for (Seniority level : Seniority.values()) {
             Map<String, Integer> groups = new LinkedHashMap<>();
             GROUPS.forEach(group -> groups.put(group, 0));
@@ -198,27 +141,14 @@ public class QuestionBank {
                     topics.merge((String) row[2], count, Integer::sum);
                 }
             }
-            Map<String, Integer> patterns = new LinkedHashMap<>();
-            for (Object[] row : codingRows) {
-                if (row[0] == level) {
-                    patterns.merge((String) row[1], ((Number) row[2]).intValue(), Integer::sum);
-                }
-            }
             int mc = groups.values().stream().mapToInt(Integer::intValue).sum();
-            int codingCount = patterns.values().stream().mapToInt(Integer::intValue).sum();
             totalMc += mc;
-            totalCoding += codingCount;
-            levels.add(new BankStats.LevelStats(level.value(), level.label(), mc, codingCount, groups,
+            levels.add(new BankStats.LevelStats(level.value(), level.label(), mc, groups,
                     topics.entrySet().stream().map(e -> new BankStats.TopicCount(e.getKey(), e.getValue()))
                             .sorted(Comparator.comparingInt(BankStats.TopicCount::count).reversed()
                                     .thenComparing(BankStats.TopicCount::topic))
-                            .toList(),
-                    patterns.entrySet().stream().map(e -> new BankStats.PatternCount(e.getKey(), e.getValue()))
-                            .sorted(Comparator.comparingInt(BankStats.PatternCount::count).reversed()
-                                    .thenComparing(BankStats.PatternCount::pattern))
                             .toList()));
         }
-        int retired = (int) (multipleChoice.countByRetiredTrue() + coding.countByRetiredTrue());
-        return new BankStats(totalMc + totalCoding, totalMc, totalCoding, retired, levels);
+        return new BankStats(totalMc, totalMc, (int) multipleChoice.countByRetiredTrue(), levels);
     }
 }

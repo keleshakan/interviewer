@@ -4,58 +4,75 @@ import interviewer.inw.assessment.Seniority;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AssessmentPointsTest {
 
     @Test
-    void tenQuestionsAndTwoCodingAnswersMakeOneHundredPoints() {
+    void tenQuestionsAReviewAndADesignMakeOneHundredPoints() {
         assertThat(AssessmentPoints.multipleChoice(7)).isEqualTo(28);
         assertThat(AssessmentPoints.multipleChoiceMax(10)).isEqualTo(40);
-        assertThat(AssessmentPoints.CODING_MAX).isEqualTo(30);
+        assertThat(AssessmentPoints.ANSWER_MAX).isEqualTo(30);
         assertThat(AssessmentPoints.max(10)).isEqualTo(100);
     }
 
     @Test
-    void theCodingScoreIsScaledToThirtyAndRounded() {
-        assertThat(AssessmentPoints.coding(100)).isEqualTo(30);
-        assertThat(AssessmentPoints.coding(80)).isEqualTo(24);
-        assertThat(AssessmentPoints.coding(45)).isEqualTo(14); // 13.5 rounded
-        assertThat(AssessmentPoints.coding(0)).isZero();
-        assertThat(AssessmentPoints.coding(120)).isEqualTo(30);
+    void theGradingScoreIsScaledToThirtyAndRounded() {
+        assertThat(AssessmentPoints.answer(100)).isEqualTo(30);
+        assertThat(AssessmentPoints.answer(80)).isEqualTo(24);
+        assertThat(AssessmentPoints.answer(45)).isEqualTo(14); // 13.5 rounded
+        assertThat(AssessmentPoints.answer(0)).isZero();
+        assertThat(AssessmentPoints.answer(120)).isEqualTo(30);
     }
 
     @Test
-    void aResultHasATotalOnlyOnceBothCodingAnswersAreGraded() {
+    void aResultHasATotalOnlyOnceTheReviewAndTheDesignAreGraded() {
+        AssessmentResult result = result(7);
+        AnswerEvaluation review = new AnswerEvaluation(AnswerType.CODE_REVIEW, "review");
+        AnswerEvaluation design = new AnswerEvaluation(AnswerType.DESIGN, "design");
+        result.addEvaluation(review);
+        result.addEvaluation(design);
+
+        assertThat(AssessmentPoints.gradedTypes(result)).containsExactly(AnswerType.CODE_REVIEW, AnswerType.DESIGN);
+        assertThat(AssessmentPoints.total(result)).as("both pending").isNull();
+
+        review.completeOpen(80, "Good.", "[]");
+        assertThat(AssessmentPoints.total(result)).as("design pending").isNull();
+        assertThat(AssessmentPoints.answer(result, review)).isEqualTo(24);
+
+        design.completeOpen(50, "Half.", "[]");
+        assertThat(AssessmentPoints.total(result)).isEqualTo(28 + 24 + 15);
+    }
+
+    @Test
+    void anAnswerThatCouldNotBeGradedGivesNoTotal() {
+        AssessmentResult result = result(10);
+        AnswerEvaluation review = new AnswerEvaluation(AnswerType.CODE_REVIEW, "review");
+        AnswerEvaluation design = new AnswerEvaluation(AnswerType.DESIGN, "design");
+        result.addEvaluation(review);
+        result.addEvaluation(design);
+        review.completeOpen(100, "Perfect.", "[]");
+        design.fail();
+
+        assertThat(AssessmentPoints.total(result)).isNull();
+        assertThat(AssessmentPoints.total(result(10))).as("older result without graded answers").isNull();
+    }
+
+    @Test
+    void anOlderResultWithTwoCodingAnswersKeepsItsWeights() {
         AssessmentResult result = result(7);
         AnswerEvaluation first = new AnswerEvaluation(AnswerType.CODING, "code");
         AnswerEvaluation second = new AnswerEvaluation(AnswerType.SECOND_CODING, "more code");
         result.addEvaluation(first);
         result.addEvaluation(second);
+        first.complete(80, "Good.");
+        second.complete(50, "Half.");
 
-        assertThat(AssessmentPoints.total(result)).as("both pending").isNull();
-
-        first.completeCoding(80, "Good.", 8, 10, 8);
-        assertThat(AssessmentPoints.total(result)).as("second pending").isNull();
-        assertThat(AssessmentPoints.coding(result, first)).isEqualTo(24);
-
-        second.completeCoding(50, "Half.", 5, 10, 5);
+        assertThat(AssessmentPoints.gradedTypes(result)).containsExactly(AnswerType.CODING, AnswerType.SECOND_CODING);
+        assertThat(AssessmentPoints.answerMax(result)).isEqualTo(30);
         assertThat(AssessmentPoints.total(result)).isEqualTo(28 + 24 + 15);
-    }
-
-    @Test
-    void aCodingAnswerThatCouldNotBeGradedGivesNoTotal() {
-        AssessmentResult result = result(10);
-        AnswerEvaluation first = new AnswerEvaluation(AnswerType.CODING, "code");
-        AnswerEvaluation second = new AnswerEvaluation(AnswerType.SECOND_CODING, "more code");
-        result.addEvaluation(first);
-        result.addEvaluation(second);
-        first.completeCoding(100, "Perfect.", 10, 10, 10);
-        second.fail();
-
-        assertThat(AssessmentPoints.total(result)).isNull();
-        assertThat(AssessmentPoints.total(result(10))).as("older result without coding grading").isNull();
     }
 
     @Test
@@ -63,10 +80,11 @@ class AssessmentPointsTest {
         AssessmentResult result = result(7);
         AnswerEvaluation coding = new AnswerEvaluation(AnswerType.CODING, "code");
         result.addEvaluation(coding);
-        coding.completeCoding(80, "Good.", 8, 10, 8);
+        coding.complete(80, "Good.");
 
         // 5 per question and up to 50 for the single coding answer.
-        assertThat(AssessmentPoints.codingMax(result)).isEqualTo(50);
+        assertThat(AssessmentPoints.gradedTypes(result)).isEqualTo(List.of(AnswerType.CODING));
+        assertThat(AssessmentPoints.answerMax(result)).isEqualTo(50);
         assertThat(AssessmentPoints.total(result)).isEqualTo(35 + 40);
     }
 

@@ -39,7 +39,7 @@ import static org.mockito.Mockito.when;
 class GenerationJobsTest {
 
     private static final Instant START = Instant.parse("2026-12-15T09:00:00Z");
-    private static final GeneratedAssessment ASSESSMENT = new GeneratedAssessment(List.of(), List.of());
+    private static final GeneratedAssessment ASSESSMENT = new GeneratedAssessment(List.of(), null, null);
 
     private final MutableClock clock = new MutableClock(START);
     private final LlmClient llmClient = mock(LlmClient.class);
@@ -67,8 +67,7 @@ class GenerationJobsTest {
             progress.stage(GenerationStage.CHECKING_QUESTIONS);
             progress.stage(GenerationStage.REWRITING); // the review was off
             pause();
-            progress.stage(GenerationStage.WRITING_CODING);
-            progress.stage(GenerationStage.TESTING_CODING);
+            progress.stage(GenerationStage.WRITING_OPEN_QUESTIONS);
             return ASSESSMENT;
         };
 
@@ -85,15 +84,14 @@ class GenerationJobsTest {
                 Map.entry(GenerationStage.CHECKING_QUESTIONS, "done"),
                 Map.entry(GenerationStage.REVIEWING, "skipped"),
                 Map.entry(GenerationStage.REWRITING, "current"),
-                Map.entry(GenerationStage.WRITING_CODING, "pending"),
-                Map.entry(GenerationStage.TESTING_CODING, "pending"));
+                Map.entry(GenerationStage.WRITING_OPEN_QUESTIONS, "pending"));
         assertThat(running.stageLabel()).isEqualTo("Rewriting flagged questions");
         assertThat(running.queuePosition()).isNull();
         assertThat(running.message()).isNull();
 
         release.countDown();
         GenerationStatus done = awaitStatus(id, GenerationJob.Status.DONE);
-        assertThat(states(done).values()).containsExactly("done", "done", "skipped", "done", "done", "done");
+        assertThat(states(done).values()).containsExactly("done", "done", "skipped", "done", "done");
         assertThat(done.stageLabel()).isNull();
         // The job is DONE a moment before the thread lets go of it.
         awaitIdle();
@@ -296,7 +294,7 @@ class GenerationJobsTest {
     // --- jobs built from the question bank ---
 
     private static BankPick pick(int seen, QuestionRef... refs) {
-        return new BankPick(new GeneratedAssessment(List.of(), List.of()), List.of(refs), seen);
+        return new BankPick(new GeneratedAssessment(List.of(), null, null), List.of(refs), seen);
     }
 
     private GenerationJobs withBank(boolean useBank) {
@@ -394,7 +392,7 @@ class GenerationJobsTest {
     @Test
     void claimingMarksTheBankQuestionsServedOnceForTheJobsUser() {
         QuestionRef first = new QuestionRef("MC", 5);
-        QuestionRef second = new QuestionRef("CODING", 9);
+        QuestionRef second = new QuestionRef("MC", 9);
         source.pick = user -> Optional.of(pick(0, first, second));
         GenerationJobs bankJobs = withBank(true);
         String id = bankJobs.start(Seniority.SENIOR, "alice", null).status().jobId();
@@ -493,7 +491,7 @@ class GenerationJobsTest {
         List<GeneratedAssessment.MultipleChoiceQuestion> concepts = List.of(mcq("K1?", "Topic 7"), mcq("K2?", "Topic 8"),
                 mcq("K3?", "Topic 9"), mcq("K4?", "Topic 10"));
         return new BankGroups(java.util.Set.of(AssessmentPart.STORY, AssessmentPart.CODE, AssessmentPart.CONCEPT),
-                stories, code, concepts, List.of(), List.of(refs), 1);
+                stories, code, concepts, null, null, List.of(refs), 1);
     }
 
     private static GeneratedAssessment.MultipleChoiceQuestion mcq(String text, String topic) {
@@ -501,10 +499,13 @@ class GenerationJobsTest {
                 "why");
     }
 
-    private static AssessmentGenerator.GeneratedParts liveCoding() {
-        GeneratedAssessment.CodingQuestion q = new GeneratedAssessment.CodingQuestion("Live", "Medium", "Do it.",
-                List.of("n"), List.of(), "small", "class Solution { }", "harness", "reference", List.of());
-        return new AssessmentGenerator.GeneratedParts(List.of(), List.of(), List.of(), List.of(q, q));
+    private static AssessmentGenerator.GeneratedParts liveOpenQuestions() {
+        GeneratedAssessment.CodeReviewQuestion review = new GeneratedAssessment.CodeReviewQuestion("Testing",
+                "Live review", "Review it.", "class A { }",
+                List.of(new GeneratedAssessment.ReviewIssue("BUG", "A", "wrong", "fix")));
+        GeneratedAssessment.DesignQuestion design = new GeneratedAssessment.DesignQuestion("System Design",
+                "Live design", "Design it.", List.of("r"), List.of(new GeneratedAssessment.RubricItem("point", 2)));
+        return new AssessmentGenerator.GeneratedParts(List.of(), List.of(), List.of(), review, design);
     }
 
     @Test
@@ -513,11 +514,10 @@ class GenerationJobsTest {
                 .toArray(QuestionRef[]::new);
         source.groups = Optional.of(bankChoices(refs));
         generator.partsScript = (live, progress) -> {
-            progress.stage(GenerationStage.WRITING_CODING);
+            progress.stage(GenerationStage.WRITING_OPEN_QUESTIONS);
             pause();
-            progress.stage(GenerationStage.TESTING_CODING);
             clock.advance(Duration.ofSeconds(90));
-            return liveCoding();
+            return liveOpenQuestions();
         };
         GenerationJobs bankJobs = withBank(true);
 
@@ -532,23 +532,22 @@ class GenerationJobsTest {
                 Map.entry(GenerationStage.CHECKING_QUESTIONS, "skipped"),
                 Map.entry(GenerationStage.REVIEWING, "skipped"),
                 Map.entry(GenerationStage.REWRITING, "skipped"),
-                Map.entry(GenerationStage.WRITING_CODING, "current"),
-                Map.entry(GenerationStage.TESTING_CODING, "pending"));
+                Map.entry(GenerationStage.WRITING_OPEN_QUESTIONS, "current"));
 
         release.countDown();
         GenerationStatus done = awaitStatus(bankJobs, id, GenerationJob.Status.DONE);
         assertThat(done.source()).isEqualTo(GenerationJob.Source.MIXED);
-        assertThat(states(done).values()).containsExactly("skipped", "skipped", "skipped", "skipped", "done", "done");
+        assertThat(states(done).values()).containsExactly("skipped", "skipped", "skipped", "skipped", "done");
         assertThat(JsonMapper.builder().build().writeValueAsString(done)).contains("\"source\":\"MIXED\"");
-        assertThat(generator.liveGroups).containsExactly(java.util.Set.of(AssessmentPart.CODING));
+        assertThat(generator.liveGroups).containsExactly(java.util.Set.of(AssessmentPart.REVIEW, AssessmentPart.DESIGN));
         assertThat(generator.levels).as("no full live generation").isEmpty();
         assertThat(source.marks).as("nothing is served before the candidate starts").isEmpty();
 
         GeneratedAssessment claimed = bankJobs.claim(id).orElseThrow();
         assertThat(claimed.multipleChoiceQuestions()).extracting(GeneratedAssessment.MultipleChoiceQuestion::question)
                 .containsExactly("C1?", "S1?", "K1?", "S2?", "C2?", "S3?", "K2?", "C3?", "K3?", "K4?");
-        assertThat(claimed.codingQuestions()).extracting(GeneratedAssessment.CodingQuestion::title)
-                .containsExactly("Live", "Live");
+        assertThat(claimed.codeReview().title()).isEqualTo("Live review");
+        assertThat(claimed.design().title()).isEqualTo("Live design");
         assertThat(source.marks).containsExactly(Map.entry("alice", List.of(refs)));
         awaitIdle(bankJobs);
         // A hybrid is faster than a live job and would shorten "usually about N minutes".
@@ -577,15 +576,15 @@ class GenerationJobsTest {
         source.groups = Optional.of(bankChoices(new QuestionRef("MC", 1)));
         AtomicBoolean stopped = new AtomicBoolean();
         generator.partsScript = (live, progress) -> {
-            progress.stage(GenerationStage.WRITING_CODING);
+            progress.stage(GenerationStage.WRITING_OPEN_QUESTIONS);
             pause();
             try {
-                progress.stage(GenerationStage.TESTING_CODING);
+                progress.stage(GenerationStage.WRITING_OPEN_QUESTIONS);
             } catch (GenerationCancelledException e) {
                 stopped.set(true);
                 throw e;
             }
-            return liveCoding();
+            return liveOpenQuestions();
         };
         GenerationJobs bankJobs = withBank(true);
         String id = created(bankJobs.start(Seniority.MID, "alice", null));

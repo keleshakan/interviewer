@@ -1,6 +1,5 @@
 package interviewer.inw.bank;
 
-import interviewer.inw.assessment.GeneratedAssessment;
 import jakarta.persistence.AttributeConverter;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -40,30 +39,6 @@ public final class JsonColumns {
 
         @Override
         public List<String> convertToEntityAttribute(String dbData) {
-            return read(dbData, new TypeReference<>() { });
-        }
-    }
-
-    public static class Examples implements AttributeConverter<List<GeneratedAssessment.Example>, String> {
-        @Override
-        public String convertToDatabaseColumn(List<GeneratedAssessment.Example> attribute) {
-            return write(attribute);
-        }
-
-        @Override
-        public List<GeneratedAssessment.Example> convertToEntityAttribute(String dbData) {
-            return read(dbData, new TypeReference<>() { });
-        }
-    }
-
-    public static class TestCases implements AttributeConverter<List<GeneratedAssessment.TestCase>, String> {
-        @Override
-        public String convertToDatabaseColumn(List<GeneratedAssessment.TestCase> attribute) {
-            return write(attribute);
-        }
-
-        @Override
-        public List<GeneratedAssessment.TestCase> convertToEntityAttribute(String dbData) {
             return read(dbData, new TypeReference<>() { });
         }
     }

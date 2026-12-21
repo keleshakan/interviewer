@@ -7,8 +7,8 @@ import java.util.Optional;
 /** The timed parts of an assessment, in the order they are taken. Each has its own time limit. */
 public enum Section {
     MULTIPLE_CHOICE("mc"),
-    CODING("coding"),
-    SECOND_CODING("coding2");
+    CODE_REVIEW("review"),
+    DESIGN("design");
 
     private final String value;
 
@@ -28,12 +28,8 @@ public enum Section {
     public Duration limit(Seniority level) {
         return switch (this) {
             case MULTIPLE_CHOICE -> level.multipleChoiceTime();
-            case CODING, SECOND_CODING -> level.codingTime();
+            case CODE_REVIEW -> level.codeReviewTime();
+            case DESIGN -> level.designTime();
         };
-    }
-
-    /** The section after this one; the last section has none. */
-    public Optional<Section> next() {
-        return ordinal() + 1 < values().length ? Optional.of(values()[ordinal() + 1]) : Optional.empty();
     }
 }

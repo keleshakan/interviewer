@@ -27,7 +27,6 @@ public class BankServing {
 
     /** A multiple-choice question; a plain string, so there is no enum constraint to keep in step. */
     static final String MC = "MC";
-    static final String CODING = "CODING";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

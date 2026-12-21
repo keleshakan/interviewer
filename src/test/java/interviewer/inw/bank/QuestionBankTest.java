@@ -1,13 +1,12 @@
 package interviewer.inw.bank;
 
-import interviewer.inw.assessment.GeneratedAssessment;
 import interviewer.inw.assessment.Seniority;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,30 +29,19 @@ class QuestionBankTest {
     @Autowired
     private BankMultipleChoiceRepository mcRepository;
     @Autowired
-    private BankCodingQuestionRepository codingRepository;
+    private CodingQuestionsRetirement retirement;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @BeforeEach
     void emptyTheBank() {
         mcRepository.deleteAll();
-        codingRepository.deleteAll();
     }
 
     private static McItem mc(String group, String topic, String question) {
         return new McItem(group, "PREDICT_OUTPUT", false, topic, "story".equals(group) ? "A team ships a service." : null,
                 "code".equals(group) ? "int x = 1;\nSystem.out.println(x);" : null, question,
                 List.of("Right", "Wrong one", "Wrong two", "Wrong three"), "Because.", "code".equals(group));
-    }
-
-    private static GeneratedAssessment.CodingQuestion coding(String title, String description, int tests) {
-        List<GeneratedAssessment.TestCase> cases = new ArrayList<>();
-        for (int i = 0; i < tests; i++) {
-            cases.add(new GeneratedAssessment.TestCase("[" + i + "]\n" + i, String.valueOf(i)));
-        }
-        return new GeneratedAssessment.CodingQuestion(title, "Easy", description, List.of("nums", "target"),
-                List.of(new GeneratedAssessment.Example("[1,2]\n3", "true")), "1 <= n <= 10^4",
-                "class Solution { boolean f(int[] nums, int target) { return false; } }",
-                "public class Main { public static void main(String[] a) { } }",
-                "class Solution { boolean f(int[] nums, int target) { return true; } }", cases);
     }
 
     @Test
@@ -74,23 +62,6 @@ class QuestionBankTest {
         assertThat(row.getModel()).isNotBlank();
         assertThat(row.getCreatedAt()).isNotNull();
         assertThat(row.getContentHash()).hasSize(64);
-    }
-
-    @Test
-    void aSavedCodingQuestionKeepsItsHarnessExamplesAndTests() {
-        SaveResult result = bank.saveCoding(Seniority.JUNIOR,
-                List.of(new CodingItem("Stack", coding("Valid Brackets", "Check the brackets.", 4))));
-
-        assertThat(result).isEqualTo(new SaveResult(1, 0));
-        BankCodingQuestion row = codingRepository.findAll().getFirst();
-        assertThat(row.getPattern()).isEqualTo("Stack");
-        assertThat(row.getParameterNames()).containsExactly("nums", "target");
-        assertThat(row.getExamples()).containsExactly(new GeneratedAssessment.Example("[1,2]\n3", "true"));
-        assertThat(row.getTestCases()).hasSize(4).first().isEqualTo(new GeneratedAssessment.TestCase("[0]\n0", "0"));
-        assertThat(row.getTestCount()).isEqualTo(4);
-        assertThat(row.getHarness()).startsWith("public class Main");
-        assertThat(row.getReferenceSolution()).contains("class Solution");
-        assertThat(row.getConstraints()).isEqualTo("1 <= n <= 10^4");
     }
 
     @Test
@@ -142,28 +113,6 @@ class QuestionBankTest {
     }
 
     @Test
-    void aCodingQuestionWithTooFewTestsIsNotSaved() {
-        SaveResult result = bank.saveCoding(Seniority.JUNIOR, List.of(
-                new CodingItem("Stack", coding("Two tests", "Only two.", 2)),
-                new CodingItem("Stack", coding("Three tests", "Exactly three.", 3))));
-
-        assertThat(result).isEqualTo(new SaveResult(1, 0));
-        assertThat(codingRepository.findAll()).extracting(BankCodingQuestion::getTitle).containsExactly("Three tests");
-    }
-
-    @Test
-    void aNearCopyOfACodingQuestionIsRejected() {
-        String description = "Given a string of brackets decide whether every opening bracket has a matching "
-                + "closing bracket in the right order and return the answer as a boolean value";
-        bank.saveCoding(Seniority.JUNIOR, List.of(new CodingItem("Stack", coding("Valid Brackets", description, 3))));
-
-        SaveResult near = bank.saveCoding(Seniority.JUNIOR,
-                List.of(new CodingItem("Stack", coding("Valid Brackets 2", description + " please", 3))));
-
-        assertThat(near).isEqualTo(new SaveResult(0, 1));
-    }
-
-    @Test
     void anIncompleteItemDoesNotBlockTheOthers() {
         McItem threeOptions = new McItem("concept", "PREDICT_OUTPUT", false, "Collections", null, null, "Broken?",
                 List.of("Right", "Wrong one", "Wrong two"), "Because.", false);
@@ -178,20 +127,16 @@ class QuestionBankTest {
     }
 
     @Test
-    void countsPerLevelGroupTopicAndPattern() {
+    void countsPerLevelGroupAndTopic() {
         bank.saveMultipleChoice(Seniority.JUNIOR, List.of(mc("story", "Collections", "Story question one about maps?"),
                 mc("story", "Exceptions", "Story question two about errors?")));
         bank.saveMultipleChoice(Seniority.JUNIOR, List.of(mc("concept", "Collections", "Concept question about sets?")));
         bank.saveMultipleChoice(Seniority.SENIOR, List.of(mc("code", "Concurrency", "Code question about threads?")));
-        bank.saveCoding(Seniority.MID, List.of(new CodingItem("Sliding window", coding("Longest run", "First.", 3)),
-                new CodingItem("Sliding window", coding("Shortest run", "Second one is unrelated text.", 3)),
-                new CodingItem("Binary search", coding("Find index", "Third problem entirely different.", 3))));
 
         BankStats stats = bank.stats();
 
-        assertThat(stats.total()).isEqualTo(7);
+        assertThat(stats.total()).isEqualTo(4);
         assertThat(stats.totalMc()).isEqualTo(4);
-        assertThat(stats.totalCoding()).isEqualTo(3);
         assertThat(stats.levels()).extracting(BankStats.LevelStats::level).containsExactly("junior", "mid", "senior");
         BankStats.LevelStats junior = stats.levels().get(0);
         assertThat(junior.mc()).isEqualTo(3);
@@ -202,14 +147,13 @@ class QuestionBankTest {
         // Most questions first, then by name.
         assertThat(junior.topics()).containsExactly(new BankStats.TopicCount("Collections", 2),
                 new BankStats.TopicCount("Exceptions", 1));
-        assertThat(stats.levels().get(1).patterns()).containsExactly(new BankStats.PatternCount("Sliding window", 2),
-                new BankStats.PatternCount("Binary search", 1));
+        assertThat(stats.levels().get(1).mc()).isZero();
         assertThat(stats.levels().get(2).groups().get("code")).isEqualTo(1);
 
         BankCounts counts = bank.counts();
-        assertThat(counts.of(Seniority.JUNIOR)).isEqualTo(new BankCounts.Level(2, 0, 1, 0));
-        assertThat(counts.of(Seniority.MID).coding()).isEqualTo(3);
-        assertThat(counts.of(Seniority.SENIOR)).isEqualTo(new BankCounts.Level(0, 1, 0, 0));
+        assertThat(counts.of(Seniority.JUNIOR)).isEqualTo(new BankCounts.Level(2, 0, 1));
+        assertThat(counts.of(Seniority.MID)).isEqualTo(new BankCounts.Level(0, 0, 0));
+        assertThat(counts.of(Seniority.SENIOR)).isEqualTo(new BankCounts.Level(0, 1, 0));
     }
 
     @Test
@@ -236,5 +180,25 @@ class QuestionBankTest {
             assertThat(level.mc()).isZero();
             assertThat(level.topics()).isEmpty();
         });
+    }
+
+    @Test
+    void oldCodingQuestionsAreRetiredAndKept() {
+        jdbcTemplate.execute("DROP TABLE IF EXISTS bank_coding_questions");
+        // A database that never had the table: nothing to do, nothing thrown.
+        retirement.retireCodingQuestions();
+
+        jdbcTemplate.execute("CREATE TABLE bank_coding_questions (id BIGINT PRIMARY KEY, retired BOOLEAN NOT NULL)");
+        try {
+            jdbcTemplate.update("INSERT INTO bank_coding_questions VALUES (1, FALSE), (2, FALSE), (3, TRUE)");
+
+            retirement.retireCodingQuestions();
+            retirement.retireCodingQuestions();
+
+            assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM bank_coding_questions WHERE retired",
+                    Integer.class)).isEqualTo(3);
+        } finally {
+            jdbcTemplate.execute("DROP TABLE bank_coding_questions");
+        }
     }
 }

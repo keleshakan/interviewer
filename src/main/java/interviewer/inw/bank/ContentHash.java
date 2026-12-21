@@ -24,10 +24,6 @@ final class ContentHash {
         return sha256(normalize(scenario) + "\n" + normalize(code) + "\n" + normalize(question));
     }
 
-    static String coding(String title, String description) {
-        return sha256(normalize(title) + "\n" + normalize(description));
-    }
-
     private static String sha256(String text) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));

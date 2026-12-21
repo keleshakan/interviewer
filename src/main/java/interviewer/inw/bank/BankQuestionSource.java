@@ -4,7 +4,6 @@ import interviewer.inw.assessment.AssessmentPart;
 import interviewer.inw.assessment.BankGroups;
 import interviewer.inw.assessment.BankPick;
 import interviewer.inw.assessment.GeneratedAssessment;
-import interviewer.inw.assessment.GeneratedAssessment.CodingQuestion;
 import interviewer.inw.assessment.GeneratedAssessment.MultipleChoiceQuestion;
 import interviewer.inw.assessment.QuestionRef;
 import interviewer.inw.assessment.QuestionSource;
@@ -37,9 +36,8 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
- * Builds assessments from the stored questions. Only the chosen questions are read in full; the hidden harness,
- * reference solution and tests of a coding question stay in the server-side {@link GeneratedAssessment}, exactly as
- * with a generated one.
+ * Builds the multiple-choice part of assessments from the stored questions. Only the chosen questions are read in
+ * full.
  *
  * <p>Not transactional as a whole on purpose: on PostgreSQL a failed insert (a concurrent serve of the same question)
  * aborts its transaction, so every servings row is written in its own transaction.
@@ -50,7 +48,6 @@ public class BankQuestionSource implements QuestionSource {
     private static final Logger log = LoggerFactory.getLogger(BankQuestionSource.class);
 
     private final BankMultipleChoiceRepository multipleChoice;
-    private final BankCodingQuestionRepository coding;
     private final BankServingRepository servings;
     private final UserRepository users;
     private final Clock clock;
@@ -60,18 +57,17 @@ public class BankQuestionSource implements QuestionSource {
     private final Supplier<Random> random;
 
     @Autowired
-    public BankQuestionSource(BankMultipleChoiceRepository multipleChoice, BankCodingQuestionRepository coding,
+    public BankQuestionSource(BankMultipleChoiceRepository multipleChoice,
                               BankServingRepository servings, UserRepository users, Clock clock,
                               PlatformTransactionManager transactionManager,
                               @Value("${assessment.bank.max-seen:3}") int maxSeen) {
-        this(multipleChoice, coding, servings, users, clock, transactionManager, maxSeen, ThreadLocalRandom::current);
+        this(multipleChoice, servings, users, clock, transactionManager, maxSeen, ThreadLocalRandom::current);
     }
 
-    BankQuestionSource(BankMultipleChoiceRepository multipleChoice, BankCodingQuestionRepository coding,
+    BankQuestionSource(BankMultipleChoiceRepository multipleChoice,
                        BankServingRepository servings, UserRepository users, Clock clock,
                        PlatformTransactionManager transactionManager, int maxSeen, Supplier<Random> random) {
         this.multipleChoice = multipleChoice;
-        this.coding = coding;
         this.servings = servings;
         this.users = users;
         this.clock = clock;
@@ -82,35 +78,9 @@ public class BankQuestionSource implements QuestionSource {
 
     @Override
     public Optional<BankPick> pickFull(Seniority level, String username) {
-        try {
-            Optional<User> user = username == null ? Optional.empty() : users.findByUsername(username);
-            if (user.isEmpty()) {
-                return Optional.empty();
-            }
-            List<McRef> mcRefs = multipleChoice.refs(level);
-            List<CodingRef> codingRefs = coding.refs(level);
-            if (mcRefs.size() < BankAssembler.STORY + BankAssembler.CODE + BankAssembler.CONCEPT
-                    || codingRefs.size() < BankAssembler.CODING) {
-                return Optional.empty();
-            }
-            Long userId = user.get().getId();
-            Random rnd = random.get();
-            Optional<BankAssembler.Selection> selection = BankAssembler.select(mcRefs, codingRefs,
-                    servings.servedIds(userId, BankServing.MC), servings.servedIds(userId, BankServing.CODING),
-                    maxSeen, rnd);
-            if (selection.isEmpty()) {
-                return Optional.empty();
-            }
-            return load(selection.get(), AssessmentPart.all(), rnd).map(groups -> new BankPick(
-                    new GeneratedAssessment(
-                            List.copyOf(GeneratedAssessment.interleave(groups.stories(), groups.code(),
-                                    groups.concepts())),
-                            List.copyOf(groups.coding())),
-                    groups.refs(), groups.seen()));
-        } catch (RuntimeException e) {
-            log.warn("Reading the question bank failed, generating live: {}", e.getClass().getSimpleName());
-            return Optional.empty();
-        }
+        // The code review and design questions are not stored in the bank: they are always written live, so the bank
+        // never supplies a whole assessment (see pickGroups for the multiple-choice groups).
+        return Optional.empty();
     }
 
     @Override
@@ -122,15 +92,13 @@ public class BankQuestionSource implements QuestionSource {
                 return Optional.empty();
             }
             List<McRef> mcRefs = multipleChoice.refs(level);
-            List<CodingRef> codingRefs = coding.refs(level);
             Long userId = user.get().getId();
             Set<Long> servedMc = servings.servedIds(userId, BankServing.MC);
-            Set<Long> servedCoding = servings.servedIds(userId, BankServing.CODING);
             Map<Long, String> topicOf = mcRefs.stream().collect(Collectors.toMap(McRef::id, McRef::topic));
             Random rnd = random.get();
             for (Set<AssessmentPart> subset : AssessmentPart.partialSubsets()) {
-                Optional<BankAssembler.Selection> selection = BankAssembler.select(mcRefs, codingRefs, servedMc,
-                        servedCoding, maxSeen, subset, rnd);
+                Optional<BankAssembler.Selection> selection = BankAssembler.select(mcRefs, servedMc, maxSeen, subset,
+                        rnd);
                 if (selection.isEmpty()) {
                     continue;
                 }
@@ -157,22 +125,16 @@ public class BankQuestionSource implements QuestionSource {
         mcIds.addAll(selection.concept());
         Map<Long, BankMultipleChoice> mcRows = multipleChoice.findAllById(mcIds).stream()
                 .collect(Collectors.toMap(BankMultipleChoice::getId, Function.identity()));
-        Map<Long, BankCodingQuestion> codingRows = coding.findAllById(selection.coding()).stream()
-                .collect(Collectors.toMap(BankCodingQuestion::getId, Function.identity()));
-        if (mcRows.size() != mcIds.size() || codingRows.size() != selection.coding().size()) {
+        if (mcRows.size() != mcIds.size()) {
             return Optional.empty();
         }
         List<MultipleChoiceQuestion> stories = mapMc(selection.story(), mcRows, rnd);
         List<MultipleChoiceQuestion> code = mapMc(selection.code(), mcRows, rnd);
         List<MultipleChoiceQuestion> concepts = mapMc(selection.concept(), mcRows, rnd);
-        List<CodingQuestion> codingQuestions = new ArrayList<>(
-                selection.coding().stream().map(id -> toCoding(codingRows.get(id))).toList());
-        Collections.shuffle(codingQuestions, rnd);
 
         List<QuestionRef> refs = new ArrayList<>();
         mcIds.forEach(id -> refs.add(new QuestionRef(QuestionRef.MC, id)));
-        selection.coding().forEach(id -> refs.add(new QuestionRef(QuestionRef.CODING, id)));
-        return Optional.of(new BankGroups(Set.copyOf(parts), stories, code, concepts, List.copyOf(codingQuestions),
+        return Optional.of(new BankGroups(Set.copyOf(parts), stories, code, concepts, null, null,
                 List.copyOf(refs), selection.seen()));
     }
 
@@ -190,13 +152,6 @@ public class BankQuestionSource implements QuestionSource {
                 List.copyOf(options), options.indexOf(row.getCorrectAnswer()), row.getExplanation());
     }
 
-    /** Lists are copied because the session needs serializable, immutable ones. */
-    static CodingQuestion toCoding(BankCodingQuestion row) {
-        return new CodingQuestion(row.getTitle(), row.getDifficulty(), row.getDescription(),
-                List.copyOf(row.getParameterNames()), List.copyOf(row.getExamples()), row.getConstraints(),
-                row.getStarterCode(), row.getHarness(), row.getReferenceSolution(), List.copyOf(row.getTestCases()));
-    }
-
     @Override
     public void markServed(String username, List<QuestionRef> refs) {
         if (username == null || refs == null || refs.isEmpty()) {
@@ -212,15 +167,9 @@ public class BankQuestionSource implements QuestionSource {
                 recordServing(user.get(), ref, now);
             }
             List<Long> mcIds = idsOf(refs, QuestionRef.MC);
-            List<Long> codingIds = idsOf(refs, QuestionRef.CODING);
-            transactions.executeWithoutResult(status -> {
-                if (!mcIds.isEmpty()) {
-                    multipleChoice.markUsed(mcIds, now);
-                }
-                if (!codingIds.isEmpty()) {
-                    coding.markUsed(codingIds, now);
-                }
-            });
+            if (!mcIds.isEmpty()) {
+                transactions.executeWithoutResult(status -> multipleChoice.markUsed(mcIds, now));
+            }
         } catch (RuntimeException e) {
             log.warn("Recording the served bank questions failed: {}", e.getClass().getSimpleName());
         }

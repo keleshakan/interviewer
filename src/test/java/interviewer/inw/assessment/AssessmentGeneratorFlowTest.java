@@ -1,10 +1,11 @@
 package interviewer.inw.assessment;
 
 import interviewer.inw.assessment.AssessmentGenerator.LlmCodeQuestion;
-import interviewer.inw.assessment.AssessmentGenerator.LlmCodingQuestion;
-import interviewer.inw.assessment.AssessmentGenerator.LlmCodingSet;
+import interviewer.inw.assessment.AssessmentGenerator.LlmCodeReview;
 import interviewer.inw.assessment.AssessmentGenerator.LlmConceptQuestion;
-import interviewer.inw.assessment.AssessmentGenerator.LlmExample;
+import interviewer.inw.assessment.AssessmentGenerator.LlmDesign;
+import interviewer.inw.assessment.AssessmentGenerator.LlmReviewIssue;
+import interviewer.inw.assessment.AssessmentGenerator.LlmRubricItem;
 import interviewer.inw.assessment.AssessmentGenerator.LlmMultipleChoiceSet;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStory;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStoryQuestion;
@@ -40,7 +41,7 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** The whole generation with a fake model: four parallel writing calls, then the review and the rewrites. */
+/** The whole generation with a fake model: five parallel writing calls, then the review and the rewrites. */
 class AssessmentGeneratorFlowTest {
 
     /** Questions the fake reviewer flags as ambiguous, by question text ("S1?", "C2?", "K1?", ...). */
@@ -62,7 +63,10 @@ class AssessmentGeneratorFlowTest {
     /** The key of questions whose key is not "correct <id>", for the fake reviewer. */
     private final Map<String, String> correctAnswers = new HashMap<>();
 
-    /** Runs inside each of the four first calls ("multiple_choice_stories", ..., "coding"), before it answers. */
+    /**
+     * Runs inside each of the five first calls ("multiple_choice_stories", ..., "code_review_question",
+     * "design_question"), before it answers.
+     */
     private volatile Consumer<String> onFirstCall;
 
     private final FakeLlm llm = new FakeLlm(this::answer);
@@ -70,13 +74,13 @@ class AssessmentGeneratorFlowTest {
     private static final String ORDER = "C1?,S1?,K1?,S2?,C2?,S3?,K2?,C3?,K3?,K4?";
 
     @Test
-    void theMultipleChoiceAndCodingQuestionsAreWrittenInSeparateFocusedCalls() {
+    void theMultipleChoiceReviewAndDesignQuestionsAreWrittenInSeparateFocusedCalls() {
         QuestionPlan plan = QuestionPlan.random(Seniority.JUNIOR, new Random(7));
 
         GeneratedAssessment assessment = generator(true).generate(Seniority.JUNIOR, plan);
 
-        assertThat(schemaNames().subList(0, 4)).containsExactlyInAnyOrder("multiple_choice_stories",
-                "multiple_choice_code", "multiple_choice_concepts", "coding");
+        assertThat(schemaNames().subList(0, 5)).containsExactlyInAnyOrder("multiple_choice_stories",
+                "multiple_choice_code", "multiple_choice_concepts", "code_review_question", "design_question");
         assertThat(schemaNamesAfterWriting()).containsExactly("review");
 
         LlmClient.Prompt stories = promptNamed("multiple_choice_stories");
@@ -84,7 +88,7 @@ class AssessmentGeneratorFlowTest {
         LlmClient.Prompt concepts = promptNamed("multiple_choice_concepts");
         assertThat(stories.user()).contains("storyQuestions: exactly 3", "Storytelling", "mistake", "answerFormat")
                 .doesNotContain("codeQuestions:").doesNotContain("conceptQuestions:").doesNotContain("LeetCode")
-                .doesNotContain("Judge").doesNotContain("- Coding:");
+                .doesNotContain("Code review:").doesNotContain("planted");
         assertThat(code.user()).contains("codeQuestions: exactly 3", "mistake", "answerFormat")
                 .doesNotContain("storyQuestions:").doesNotContain("conceptQuestions:").doesNotContain("Storytelling");
         assertThat(concepts.user()).contains("conceptQuestions: exactly 4", "mistake", "answerFormat")
@@ -106,24 +110,29 @@ class AssessmentGeneratorFlowTest {
                 .isGreaterThan(concepts.maxTokens());
         assertThat(concepts.maxTokens())
                 .isEqualTo(AssessmentGenerator.groupTokens(AssessmentGenerator.Group.CONCEPT, 4));
-        String coding = promptNamed("coding").user();
-        assertThat(coding).contains("codingQuestions: exactly 2", "Judge.print", "- Coding:")
+        LlmClient.Prompt review = promptNamed("code_review_question");
+        assertThat(review.user()).contains(plan.codeReview().describe(), Seniority.JUNIOR.codeReviewGuidance())
                 .doesNotContain("storyQuestions").doesNotContain("Storytelling");
+        assertThat(review.maxTokens()).isEqualTo(AssessmentGenerator.MAX_CODE_REVIEW_TOKENS);
+        LlmClient.Prompt design = promptNamed("design_question");
+        assertThat(design.user()).contains(plan.design().describe(), Seniority.JUNIOR.designGuidance())
+                .doesNotContain("storyQuestions");
         assertThat(String.join(",", assessment.multipleChoiceQuestions().stream()
                 .map(MultipleChoiceQuestion::question).toList())).isEqualTo(ORDER);
-        assertThat(assessment.codingQuestions()).hasSize(2);
+        assertThat(assessment.codeReview().issues()).hasSize(2);
+        assertThat(assessment.design().rubric()).hasSize(5);
     }
 
     @Test
-    void theFourFirstCallsOverlap() {
-        CountDownLatch all = new CountDownLatch(4);
+    void theFiveFirstCallsOverlap() {
+        CountDownLatch all = new CountDownLatch(5);
         AtomicInteger inFlight = new AtomicInteger();
         AtomicInteger maxInFlight = new AtomicInteger();
         onFirstCall = name -> {
             maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
             all.countDown();
             try {
-                // A serial implementation never gets all four in flight and fails here.
+                // A serial implementation never gets all five in flight and fails here.
                 await(all);
             } finally {
                 inFlight.decrementAndGet();
@@ -132,7 +141,7 @@ class AssessmentGeneratorFlowTest {
 
         GeneratedAssessment assessment = generator(false).generate(Seniority.MID);
 
-        assertThat(maxInFlight.get()).isEqualTo(4);
+        assertThat(maxInFlight.get()).isEqualTo(5);
         assertThat(assessment.multipleChoiceQuestions()).hasSize(10);
     }
 
@@ -161,8 +170,8 @@ class AssessmentGeneratorFlowTest {
 
     @Test
     void aCancelWhileTheCallsRunInterruptsAllOfThem() throws Exception {
-        CountDownLatch started = new CountDownLatch(4);
-        CountDownLatch interrupted = new CountDownLatch(4);
+        CountDownLatch started = new CountDownLatch(5);
+        CountDownLatch interrupted = new CountDownLatch(5);
         onFirstCall = name -> {
             started.countDown();
             blockUntilInterrupted(interrupted);
@@ -189,14 +198,14 @@ class AssessmentGeneratorFlowTest {
 
     @Test
     void aJobCancelThroughTheProgressCallbackStopsEverything() throws Exception {
-        CountDownLatch codingStarted = new CountDownLatch(1);
-        CountDownLatch codingInterrupted = new CountDownLatch(1);
+        CountDownLatch reviewStarted = new CountDownLatch(1);
+        CountDownLatch reviewInterrupted = new CountDownLatch(1);
         onFirstCall = name -> {
-            if (name.equals("coding")) {
-                codingStarted.countDown();
-                blockUntilInterrupted(codingInterrupted);
+            if (name.equals("code_review_question")) {
+                reviewStarted.countDown();
+                blockUntilInterrupted(reviewInterrupted);
             } else {
-                await(codingStarted);
+                await(reviewStarted);
             }
         };
         GenerationProgress cancelAtChecks = stage -> {
@@ -208,14 +217,14 @@ class AssessmentGeneratorFlowTest {
         assertThatThrownBy(() -> generator(true).generate(Seniority.MID, cancelAtChecks))
                 .isInstanceOf(GenerationCancelledException.class);
 
-        assertThat(codingInterrupted.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(reviewInterrupted.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(schemaNames()).doesNotContain("review");
     }
 
     @Test
     void aFailingGroupCancelsTheOthersAndKeepsItsMessage() throws Exception {
-        CountDownLatch othersStarted = new CountDownLatch(3);
-        CountDownLatch interrupted = new CountDownLatch(3);
+        CountDownLatch othersStarted = new CountDownLatch(4);
+        CountDownLatch interrupted = new CountDownLatch(4);
         onFirstCall = name -> {
             if (name.equals("multiple_choice_concepts")) {
                 await(othersStarted);
@@ -233,56 +242,56 @@ class AssessmentGeneratorFlowTest {
     }
 
     @Test
-    void aFailingCodingCallEndsTheWaitForTheQuestions() throws Exception {
-        CountDownLatch questionCallsStarted = new CountDownLatch(3);
-        CountDownLatch interrupted = new CountDownLatch(3);
+    void aFailingCodeReviewCallEndsTheWaitForTheQuestions() throws Exception {
+        CountDownLatch questionCallsStarted = new CountDownLatch(4);
+        CountDownLatch interrupted = new CountDownLatch(4);
         onFirstCall = name -> {
-            if (name.equals("coding")) {
+            if (name.equals("code_review_question")) {
                 await(questionCallsStarted);
-                throw new LlmException("Coding went wrong.");
+                throw new LlmException("The review went wrong.");
             }
             questionCallsStarted.countDown();
             blockUntilInterrupted(interrupted);
         };
 
         assertThatThrownBy(() -> generator(true).generate(Seniority.MID)).isInstanceOf(LlmException.class)
-                .hasMessage("Coding went wrong.");
+                .hasMessage("The review went wrong.");
 
         assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(schemaNames()).doesNotContain("review");
     }
 
     @Test
-    void aCodingFailureAfterTheQuestionsAreWrittenIsNoticedAtTheNextStage() throws Exception {
+    void aDesignFailureAfterTheQuestionsAreWrittenIsNoticedAtTheNextStage() throws Exception {
         flagged.add("S1?");
-        CountDownLatch releaseCoding = new CountDownLatch(1);
-        CountDownLatch codingDone = new CountDownLatch(1);
+        CountDownLatch releaseDesign = new CountDownLatch(1);
+        CountDownLatch designDone = new CountDownLatch(1);
         onFirstCall = name -> {
-            if (name.equals("coding")) {
-                await(releaseCoding);
-                throw new LlmException("Coding went wrong.");
+            if (name.equals("design_question")) {
+                await(releaseDesign);
+                throw new LlmException("The design went wrong.");
             }
         };
-        // afterExecute runs when the coding part has completely finished, failure recorded included.
+        // afterExecute runs when the design part has completely finished, failure recorded included.
         ExecutorService pool = new ThreadPoolExecutor(0, Integer.MAX_VALUE, 60, TimeUnit.SECONDS,
                 new SynchronousQueue<>()) {
             @Override
             protected void afterExecute(Runnable r, Throwable t) {
-                if (r instanceof GenerationParts.Part<?> part && part.name().equals("coding")) {
-                    codingDone.countDown();
+                if (r instanceof GenerationParts.Part<?> part && part.name().equals("design")) {
+                    designDone.countDown();
                 }
             }
         };
         onReview = () -> {
-            releaseCoding.countDown();
-            await(codingDone);
+            releaseDesign.countDown();
+            await(designDone);
         };
         llm.prompts.clear();
         AssessmentGenerator generator = new AssessmentGenerator(llm, new CodeRunner(), true, pool);
 
         try {
             assertThatThrownBy(() -> generator.generate(Seniority.MID)).isInstanceOf(LlmException.class)
-                    .hasMessage("Coding went wrong.");
+                    .hasMessage("The design went wrong.");
         } finally {
             pool.shutdownNow();
         }
@@ -306,26 +315,26 @@ class AssessmentGeneratorFlowTest {
     }
 
     @Test
-    void aSlowCodingCallIsWaitedForAfterTheQuestions() {
-        CountDownLatch releaseCoding = new CountDownLatch(1);
+    void aSlowCodeReviewCallIsWaitedForAfterTheQuestions() {
+        CountDownLatch releaseReview = new CountDownLatch(1);
         onFirstCall = name -> {
-            if (name.equals("coding")) {
-                await(releaseCoding);
+            if (name.equals("code_review_question")) {
+                await(releaseReview);
             }
         };
         List<GenerationStage> stages = new ArrayList<>();
 
         GeneratedAssessment assessment = generator(false).generate(Seniority.MID, stage -> {
             stages.add(stage);
-            if (stage == GenerationStage.WRITING_CODING) {
-                // The questions are done and the coding call is still blocked: release it from another thread.
-                new Thread(releaseCoding::countDown).start();
+            if (stage == GenerationStage.WRITING_OPEN_QUESTIONS) {
+                // The questions are done and the review call is still blocked: release it from another thread.
+                new Thread(releaseReview::countDown).start();
             }
         });
 
-        assertThat(assessment.codingQuestions()).hasSize(2);
+        assertThat(assessment.codeReview()).isNotNull();
         assertThat(stages).containsExactly(GenerationStage.WRITING_QUESTIONS, GenerationStage.CHECKING_QUESTIONS,
-                GenerationStage.WRITING_CODING, GenerationStage.TESTING_CODING);
+                GenerationStage.WRITING_OPEN_QUESTIONS);
     }
 
     private static void await(CountDownLatch latch) {
@@ -354,9 +363,9 @@ class AssessmentGeneratorFlowTest {
         return llm.prompts.stream().map(LlmClient.Prompt::schemaName).toList();
     }
 
-    /** The calls after the four parallel first ones (whose order is not fixed). */
+    /** The calls after the five parallel first ones (whose order is not fixed). */
     private List<String> schemaNamesAfterWriting() {
-        return schemaNames().subList(4, schemaNames().size());
+        return schemaNames().subList(5, schemaNames().size());
     }
 
     private LlmClient.Prompt promptNamed(String schemaName) {
@@ -596,7 +605,7 @@ class AssessmentGeneratorFlowTest {
         generator(false).generate(Seniority.MID, stages::add);
 
         assertThat(stages).containsExactly(GenerationStage.WRITING_QUESTIONS, GenerationStage.CHECKING_QUESTIONS,
-                GenerationStage.WRITING_CODING, GenerationStage.TESTING_CODING);
+                GenerationStage.WRITING_OPEN_QUESTIONS);
     }
 
     @Test
@@ -657,8 +666,8 @@ class AssessmentGeneratorFlowTest {
                 .mapToObj(i -> new QuestionPlan.CodeQuestion(plan.codeQuestions().get(i).topic(),
                         QuestionKinds.byName(kinds.get(i)), plan.codeQuestions().get(i).theme()))
                 .toList();
-        return new QuestionPlan(plan.storyQuestions(), codeQuestions, plan.conceptQuestions(),
-                plan.codingQuestions());
+        return new QuestionPlan(plan.storyQuestions(), codeQuestions, plan.conceptQuestions(), plan.codeReview(),
+                plan.design());
     }
 
     private LlmCodeQuestion snippetQuestion(String id, String snippet, String... answers) {
@@ -675,7 +684,7 @@ class AssessmentGeneratorFlowTest {
     private void firstCall(LlmClient.Prompt prompt) {
         Consumer<String> hook = onFirstCall;
         if (hook != null) {
-            hook.accept(prompt.schemaName().equals("coding") ? "coding" : prompt.schemaName());
+            hook.accept(prompt.schemaName());
         }
     }
 
@@ -726,12 +735,18 @@ class AssessmentGeneratorFlowTest {
                 }
                 return new LlmReviews(reviews);
             }
-            case "coding" -> {
+            case "code_review_question" -> {
                 firstCall(prompt);
-                // No reference solution, so nothing is compiled or run.
-                LlmCodingQuestion q = new LlmCodingQuestion("Sum", "Return a + b.", List.of("a", "b"),
-                        List.of(new LlmExample("1\n2", "3")), "small", "class Solution {}", null, null, List.of());
-                return new LlmCodingSet(List.of(q, q));
+                return new LlmCodeReview("Spring & Hibernate", "Refund service", "You review a refund service.",
+                        List.of(new LlmReviewIssue("SECURITY", "findByName", "SQL from input.", "Bind it."),
+                                new LlmReviewIssue("BUG", "refund", "Refunds twice.", "Check the state.")),
+                        "class RefundService {\n    void refund() { }\n    List<Order> findByName(String n) { }\n}");
+            }
+            case "design_question" -> {
+                firstCall(prompt);
+                return new LlmDesign("System Design", "URL shortener", "You design a URL shortener.",
+                        List.of("Short links", "Many reads", "Expiry"),
+                        IntStream.rangeClosed(1, 5).mapToObj(i -> new LlmRubricItem("Point " + i, 2)).toList());
             }
             default -> throw new AssertionError(prompt.schemaName());
         }
@@ -782,7 +797,7 @@ class AssessmentGeneratorFlowTest {
     // --- only some groups written live (the rest comes from the question bank) ---
 
     @Test
-    void onlyTheConceptGroupLiveMakesOneWriterCallAndTheReviewAndNoCodingCall() {
+    void onlyTheConceptGroupLiveMakesOneWriterCallAndTheReviewAndNoOpenQuestionCalls() {
         Set<String> reserved = Set.of("Concurrency", "Testing");
         Set<AssessmentPart> live = Set.of(AssessmentPart.CONCEPT);
         QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(4), reserved, live);
@@ -798,7 +813,8 @@ class AssessmentGeneratorFlowTest {
                 .containsExactly("K1?", "K2?", "K3?", "K4?");
         assertThat(parts.stories()).isEmpty();
         assertThat(parts.code()).isEmpty();
-        assertThat(parts.coding()).isEmpty();
+        assertThat(parts.codeReview()).isNull();
+        assertThat(parts.design()).isNull();
         assertThat(stages).containsExactly(GenerationStage.WRITING_QUESTIONS, GenerationStage.CHECKING_QUESTIONS,
                 GenerationStage.REVIEWING);
         // The review sees only the four live questions.
@@ -821,25 +837,26 @@ class AssessmentGeneratorFlowTest {
     }
 
     @Test
-    void onlyTheCodingGroupLiveMakesOneCodingCallAndNoReview() {
-        Set<AssessmentPart> live = Set.of(AssessmentPart.CODING);
+    void onlyTheReviewAndDesignLiveMakeTheirTwoCallsAndNoQuestionReview() {
+        Set<AssessmentPart> live = Set.of(AssessmentPart.REVIEW, AssessmentPart.DESIGN);
         QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(4), Set.of(), live);
         List<GenerationStage> stages = new ArrayList<>();
 
         AssessmentGenerator.GeneratedParts parts = generator(true).generateParts(Seniority.MID, plan, live,
                 stages::add);
 
-        assertThat(schemaNames()).containsExactly("coding");
-        assertThat(parts.coding()).hasSize(2);
+        assertThat(schemaNames()).containsExactlyInAnyOrder("code_review_question", "design_question");
+        assertThat(parts.codeReview().title()).isEqualTo("Refund service");
+        assertThat(parts.design().title()).isEqualTo("URL shortener");
         assertThat(parts.stories()).isEmpty();
         assertThat(parts.code()).isEmpty();
         assertThat(parts.concepts()).isEmpty();
         // The multiple-choice stages never start, so the job shows them as skipped.
-        assertThat(stages).containsExactly(GenerationStage.WRITING_CODING, GenerationStage.TESTING_CODING);
+        assertThat(stages).containsExactly(GenerationStage.WRITING_OPEN_QUESTIONS);
     }
 
     @Test
-    void storyAndCodeLiveWithoutCodingReportsNoCodingStage() {
+    void storyAndCodeLiveWithoutOpenQuestionsReportsNoOpenQuestionStage() {
         Set<AssessmentPart> live = Set.of(AssessmentPart.STORY, AssessmentPart.CODE);
         QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(5), Set.of("Collections", "Testing",
                 "Exceptions", "Web & REST APIs"), live);
@@ -859,7 +876,7 @@ class AssessmentGeneratorFlowTest {
         GenerationProgress cancelled = stage -> {
             throw new GenerationCancelledException();
         };
-        Set<AssessmentPart> live = Set.of(AssessmentPart.CODING);
+        Set<AssessmentPart> live = Set.of(AssessmentPart.REVIEW, AssessmentPart.DESIGN);
         QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(4), Set.of(), live);
 
         assertThatThrownBy(() -> generator(true).generateParts(Seniority.MID, plan, live, cancelled))
@@ -868,16 +885,16 @@ class AssessmentGeneratorFlowTest {
     }
 
     @Test
-    void aCancelWhileTestingTheLiveCodingQuestionsStops() {
-        GenerationProgress cancelAtTesting = stage -> {
-            if (stage == GenerationStage.TESTING_CODING) {
+    void aCancelWhileWaitingForTheReviewAndDesignStops() {
+        GenerationProgress cancelAtOpenQuestions = stage -> {
+            if (stage == GenerationStage.WRITING_OPEN_QUESTIONS) {
                 throw new GenerationCancelledException();
             }
         };
-        Set<AssessmentPart> live = Set.of(AssessmentPart.CODING);
+        Set<AssessmentPart> live = AssessmentPart.all();
         QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(4), Set.of(), live);
 
-        assertThatThrownBy(() -> generator(true).generateParts(Seniority.MID, plan, live, cancelAtTesting))
+        assertThatThrownBy(() -> generator(false).generateParts(Seniority.MID, plan, live, cancelAtOpenQuestions))
                 .isInstanceOf(GenerationCancelledException.class);
     }
 }

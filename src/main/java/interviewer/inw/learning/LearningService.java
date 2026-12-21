@@ -37,19 +37,20 @@ public class LearningService {
     }
 
     /**
-     * Saves a submitted assessment: the graded multiple-choice questions and the two coding answers as PENDING
-     * evaluations for background grading.
+     * Saves a submitted assessment: the graded multiple-choice questions, and the code review and design answers as
+     * PENDING evaluations for background grading. Each evaluation keeps its question as it was asked, including the
+     * planted issues or the rubric, so the result page can show them once it is graded.
      *
-     * @param codingAnswers the answers to the coding questions, in order
-     * @param codingQuestions the same questions, in the same order: their problem text and reference solution are
-     *                        kept for the solution panel, never the harness or tests. A missing one leaves null columns.
-     * @param timeUsed seconds spent in each section
-     * @param focusLoss how often and how long the candidate left the page
+     * @param codeReviewAnswer the candidate's review of the code
+     * @param designAnswer     the candidate's design
+     * @param timeUsed         seconds spent in each section
+     * @param focusLoss        how often and how long the candidate left the page
      * @return the id of the saved result
      */
     @Transactional
     public Long record(String username, Seniority seniority, List<GradedQuestion> graded,
-                       List<String> codingAnswers, List<GeneratedAssessment.CodingQuestion> codingQuestions,
+                       GeneratedAssessment.CodeReviewQuestion codeReview, String codeReviewAnswer,
+                       GeneratedAssessment.DesignQuestion design, String designAnswer,
                        SectionSeconds timeUsed, FocusLoss focusLoss) {
         User user = findUser(username);
         int correct = (int) graded.stream().filter(GradedQuestion::correct).count();
@@ -62,13 +63,8 @@ public class LearningService {
             result.addAttempt(new QuestionAttempt(i + 1, q.topic(), q.scenario(), q.code(), q.question(),
                     optionText(q, g.answer()), q.options().get(q.correctOptionIndex()), g.correct(), q.explanation()));
         }
-        for (int i = 0; i < codingAnswers.size(); i++) {
-            AnswerEvaluation evaluation = new AnswerEvaluation(AssessmentPoints.codingType(i), codingAnswers.get(i));
-            if (i < codingQuestions.size() && codingQuestions.get(i) != null) {
-                snapshot(evaluation, codingQuestions.get(i));
-            }
-            result.addEvaluation(evaluation);
-        }
+        result.addEvaluation(evaluation(AnswerType.CODE_REVIEW, codeReviewAnswer, codeReview));
+        result.addEvaluation(evaluation(AnswerType.DESIGN, designAnswer, design));
         return resultRepository.save(result).getId();
     }
 
@@ -98,16 +94,12 @@ public class LearningService {
                 attempts.isEmpty() ? null : summaryText(topics), topics);
     }
 
-    private void snapshot(AnswerEvaluation evaluation, GeneratedAssessment.CodingQuestion q) {
-        ProblemSnapshot problem = new ProblemSnapshot(q.title(), q.difficulty(), q.description(),
-                q.examples() == null ? List.of() : q.examples(), q.constraints());
-        evaluation.attachSolution(json.writeValueAsString(problem), q.referenceSolution(),
-                q.testCases() != null && !q.testCases().isEmpty());
-    }
-
-    /** The public part of a coding question. A separate record, so the harness and tests cannot be added by mistake. */
-    private record ProblemSnapshot(String title, String difficulty, String description,
-                                   List<GeneratedAssessment.Example> examples, String constraints) {
+    private AnswerEvaluation evaluation(AnswerType type, String answer, Object question) {
+        AnswerEvaluation evaluation = new AnswerEvaluation(type, answer == null ? "" : answer);
+        if (question != null) {
+            evaluation.attachQuestion(json.writeValueAsString(question));
+        }
+        return evaluation;
     }
 
     private User findUser(String username) {

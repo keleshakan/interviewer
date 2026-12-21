@@ -18,8 +18,7 @@ import static org.mockito.Mockito.when;
 class QuestionBankRaceTest {
 
     private final BankMultipleChoiceRepository mc = mock(BankMultipleChoiceRepository.class);
-    private final BankCodingQuestionRepository coding = mock(BankCodingQuestionRepository.class);
-    private final QuestionBank bank = new QuestionBank(mc, coding,
+    private final QuestionBank bank = new QuestionBank(mc,
             Clock.fixed(Instant.parse("2026-12-19T10:00:00Z"), ZoneOffset.UTC), "test-model");
 
     private static McItem item(String question) {

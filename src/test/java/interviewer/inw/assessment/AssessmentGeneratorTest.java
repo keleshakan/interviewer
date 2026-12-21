@@ -1,16 +1,18 @@
 package interviewer.inw.assessment;
 
 import interviewer.inw.assessment.AssessmentGenerator.LlmCodeQuestion;
-import interviewer.inw.assessment.AssessmentGenerator.LlmCodingQuestion;
+import interviewer.inw.assessment.AssessmentGenerator.LlmCodeReview;
 import interviewer.inw.assessment.AssessmentGenerator.LlmConceptQuestion;
-import interviewer.inw.assessment.AssessmentGenerator.LlmExample;
+import interviewer.inw.assessment.AssessmentGenerator.LlmDesign;
+import interviewer.inw.assessment.AssessmentGenerator.LlmReviewIssue;
+import interviewer.inw.assessment.AssessmentGenerator.LlmRubricItem;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStory;
 import interviewer.inw.assessment.AssessmentGenerator.LlmStoryQuestion;
 import interviewer.inw.assessment.AssessmentGenerator.LlmWrongAnswer;
-import interviewer.inw.assessment.GeneratedAssessment.CodingQuestion;
-import interviewer.inw.assessment.GeneratedAssessment.Example;
-import interviewer.inw.assessment.GeneratedAssessment.TestCase;
-import interviewer.inw.grading.CodeRunner;
+import interviewer.inw.assessment.GeneratedAssessment.CodeReviewQuestion;
+import interviewer.inw.assessment.GeneratedAssessment.DesignQuestion;
+import interviewer.inw.assessment.GeneratedAssessment.ReviewIssue;
+import interviewer.inw.assessment.GeneratedAssessment.RubricItem;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -19,95 +21,87 @@ import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Building the questions from the model's output: hidden tests, schemas, mixing and shuffling (no LLM involved). */
+/** Building the questions from the model's output: checks, schemas, mixing and shuffling (no LLM involved). */
 class AssessmentGeneratorTest {
 
-    /** The reference solution: only class Solution, as the candidate writes it. */
-    private static final String DIVIDE = """
-            class Solution {
-                public int divide(int a, int b) {
-                    return a / b;
+    /** Code under review: the planted issues sit in findByName and in the loop of total. */
+    private static final String REVIEW_CODE = """
+            class OrderService {
+                List<Order> findByName(String name) {
+                    return jdbc.query("SELECT * FROM orders WHERE name = '" + name + "'", mapper);
+                }
+
+                long total(List<Order> orders) {
+                    long sum = 0;
+                    for (Order o : orders) sum += o.amount();
+                    return sum;
                 }
             }
             """;
 
-    /** The hidden harness: one parameter per input line, read with the server's Judge helper. */
-    private static final String HARNESS = """
-            public class Main {
-                public static void main(String[] args) {
-                    int a = Judge.readInt();
-                    int b = Judge.readInt();
-                    Judge.print(new Solution().divide(a, b));
-                }
-            }
-            """;
-
-    private final AssessmentGenerator generator = new AssessmentGenerator(null, new CodeRunner(), false);
-
     @Test
-    void expectedOutputsComeFromRunningTheReferenceSolution() {
-        // The model's first example output is wrong (6 / 3 is 2), "6\n3" repeats it and "1\n0" crashes.
-        CodingQuestion question = generator.toCodingQuestion(coding(
-                List.of(new LlmExample("6\n3", "3"), new LlmExample("8\n2", "4")), DIVIDE,
-                List.of("10\n2", "9\n3", "6\n3\n", "1\n0", "7\n7")), "Easy");
+    void aCodeReviewKeepsTheIssuesWhoseLocationIsInTheCode() {
+        CodeReviewQuestion question = AssessmentGenerator.toCodeReview(new LlmCodeReview("spring & hibernate",
+                " Order lookup ", "You review a service.", java.util.Arrays.asList(
+                        new LlmReviewIssue("SECURITY", "findByName", " SQL built from input. ", "Bind it."),
+                        new LlmReviewIssue("PERFORMANCE", "total", "Loops twice.", null),
+                        new LlmReviewIssue("STYLE", "findByName", "Odd name.", "Rename."),
+                        new LlmReviewIssue("BUG", "refund", "Not in the code.", "x"),
+                        null),
+                "```java\n" + REVIEW_CODE + "```"));
 
-        assertThat(question.examples()).containsExactly(new Example("6\n3", "2"), new Example("8\n2", "4"));
-        assertThat(question.testCases()).extracting(TestCase::input)
-                .containsExactly("6\n3", "8\n2", "10\n2", "9\n3", "7\n7");
-        assertThat(question.testCases()).extracting(TestCase::expectedOutput).containsExactly("2", "4", "5", "3", "1");
-        assertThat(question.referenceSolution()).isEqualTo(DIVIDE.strip());
-        assertThat(question.harness()).isEqualTo(HARNESS.strip());
-        assertThat(question.difficulty()).isEqualTo("Easy");
-        assertThat(question.parameterNames()).containsExactly("a", "b");
+        assertThat(question.topic()).isEqualTo("Spring & Hibernate");
+        assertThat(question.title()).isEqualTo("Order lookup");
+        assertThat(question.code()).isEqualTo(REVIEW_CODE.strip());
+        assertThat(question.issues()).containsExactly(
+                new ReviewIssue("SECURITY", "findByName", "SQL built from input.", "Bind it."),
+                new ReviewIssue("PERFORMANCE", "total", "Loops twice.", ""),
+                // An unknown category counts as a bug.
+                new ReviewIssue("BUG", "findByName", "Odd name.", "Rename."));
     }
 
     @Test
-    void anExampleTheReferenceFailsOnIsDropped() {
-        CodingQuestion question = generator.toCodingQuestion(coding(
-                List.of(new LlmExample("6\n3", "2"), new LlmExample("1\n0", "0")), DIVIDE,
-                List.of("10\n2", "9\n3", "7\n7")), "Easy");
-
-        assertThat(question.examples()).containsExactly(new Example("6\n3", "2"));
+    void aCodeReviewWithTooFewFindableIssuesOrNoCodeIsRejected() {
+        assertThatThrownBy(() -> AssessmentGenerator.toCodeReview(new LlmCodeReview("Spring Framework", "T", "C",
+                List.of(new LlmReviewIssue("BUG", "findByName", "d", "f"), new LlmReviewIssue("BUG", "nowhere", "d", "f")),
+                REVIEW_CODE))).isInstanceOf(AssessmentGenerationException.class);
+        assertThatThrownBy(() -> AssessmentGenerator.toCodeReview(new LlmCodeReview("Spring Framework", "T", "C",
+                List.of(), " "))).isInstanceOf(AssessmentGenerationException.class);
+        assertThatThrownBy(() -> AssessmentGenerator.toCodeReview(null))
+                .isInstanceOf(AssessmentGenerationException.class);
     }
 
     @Test
-    void aReferenceThatDoesNotCompileGivesNoTestsButKeepsTheExamples() {
-        CodingQuestion question = generator.toCodingQuestion(coding(
-                List.of(new LlmExample("6\n3", "2")), "class Solution { broken }",
-                List.of("10\n2", "9\n3", "7\n7")), "Easy");
-
-        assertThat(question.testCases()).isEmpty();
-        assertThat(question.examples()).containsExactly(new Example("6\n3", "2"));
+    void codeFarOverTheLimitIsRejected() {
+        String huge = REVIEW_CODE + "// padding\n".repeat(AssessmentSchema.MAX_REVIEW_CODE);
+        assertThatThrownBy(() -> AssessmentGenerator.toCodeReview(new LlmCodeReview("Spring Framework", "T", "C",
+                List.of(new LlmReviewIssue("BUG", "findByName", "d", "f"), new LlmReviewIssue("BUG", "total", "d", "f")),
+                huge))).isInstanceOf(AssessmentGenerationException.class);
     }
 
     @Test
-    void aReferenceUsingABlockedApiIsNotRunAndGivesNoTests() {
-        String deleting = DIVIDE.replace("return a / b;", "new java.io.File(\"x\").delete(); return a / b;");
+    void aDesignClampsTheWeightsAndDropsEmptyRubricPoints() {
+        DesignQuestion question = AssessmentGenerator.toDesign(new LlmDesign("Architecture", "URL shortener",
+                "You design a URL shortener.", List.of("Short links", " ", "Many reads"), List.of(
+                        new LlmRubricItem("Caches hot links", 3), new LlmRubricItem("Picks a key scheme", 9),
+                        new LlmRubricItem("Handles expiry", 0), new LlmRubricItem("Explains storage", null),
+                        new LlmRubricItem(" ", 2), new LlmRubricItem("Counts clicks asynchronously", 1))));
 
-        CodingQuestion question = generator.toCodingQuestion(coding(
-                List.of(new LlmExample("6\n3", "2")), deleting, List.of("10\n2", "9\n3", "7\n7")), "Easy");
-
-        assertThat(question.testCases()).isEmpty();
-        assertThat(question.examples()).containsExactly(new Example("6\n3", "2"));
+        assertThat(question.requirements()).containsExactly("Short links", "Many reads");
+        assertThat(question.rubric()).containsExactly(new RubricItem("Caches hot links", 3),
+                new RubricItem("Picks a key scheme", 3), new RubricItem("Handles expiry", 1),
+                new RubricItem("Explains storage", 2), new RubricItem("Counts clicks asynchronously", 1));
     }
 
     @Test
-    void tooFewUsableTestsGiveNoTests() {
-        // Only "6 3" and "10 2" run; the rest divide by zero.
-        CodingQuestion question = generator.toCodingQuestion(coding(
-                List.of(new LlmExample("6\n3", "2")), DIVIDE, List.of("10\n2", "1\n0", "2\n0", "3\n0")), "Easy");
-
-        assertThat(question.testCases()).isEmpty();
-    }
-
-    @Test
-    void testsWhoseOutputsAreAllTheSameGiveNoTests() {
-        // Every expected output is 1, so a placeholder "return 1" would pass every test.
-        CodingQuestion question = generator.toCodingQuestion(coding(
-                List.of(new LlmExample("3\n3", "1")), DIVIDE, List.of("5\n5", "7\n7", "9\n9")), "Easy");
-
-        assertThat(question.testCases()).isEmpty();
+    void aDesignWithTooSmallARubricIsRejected() {
+        assertThatThrownBy(() -> AssessmentGenerator.toDesign(new LlmDesign("Architecture", "T", "S",
+                List.of("r"), List.of(new LlmRubricItem("one", 1), new LlmRubricItem("two", 2)))))
+                .isInstanceOf(AssessmentGenerationException.class);
+        assertThatThrownBy(() -> AssessmentGenerator.toDesign(new LlmDesign("Architecture", "T", " ",
+                List.of("r"), List.of()))).isInstanceOf(AssessmentGenerationException.class);
     }
 
     @Test
@@ -192,13 +186,16 @@ class AssessmentGeneratorTest {
     }
 
     @Test
-    void theCodingSchemaHasNoStory() {
-        String schema = JsonMapper.builder().build().writeValueAsString(AssessmentSchema.coding(2));
+    void theReviewSchemaWritesTheIssuesBeforeTheCodeAndTheDesignSchemaTheRubricLast() {
+        JsonMapper json = JsonMapper.builder().build();
+        String review = json.writeValueAsString(AssessmentSchema.codeReview(4));
+        String design = json.writeValueAsString(AssessmentSchema.design());
 
-        assertThat(schema).contains("\"required\":[\"title\",\"description\",\"parameterNames\",\"examples\","
-                + "\"constraints\",\"starterCode\",\"referenceSolution\",\"harness\",\"testInputs\"]");
-        assertThat(schema).doesNotContain("\"setting\":").doesNotContain("classicQuestion")
-                .doesNotContain("storyQuestions");
+        assertThat(review).contains("\"required\":[\"topic\",\"title\",\"context\",\"issues\",\"code\"]")
+                .contains("\"required\":[\"category\",\"location\",\"description\",\"fix\"]")
+                .contains("\"minItems\":4,\"maxItems\":4");
+        assertThat(design).contains("\"required\":[\"topic\",\"title\",\"scenario\",\"requirements\",\"rubric\"]")
+                .contains("\"required\":[\"point\",\"weight\"]");
     }
 
     @Test
@@ -260,19 +257,4 @@ class AssessmentGeneratorTest {
 
     private static final List<LlmWrongAnswer> WRONG = List.of(new LlmWrongAnswer("thinks B", "B"),
             new LlmWrongAnswer("thinks C", "C"), new LlmWrongAnswer("thinks D", "D"));
-
-    @Test
-    void aCodingFieldFarOverTheSchemaLimitIsAProblem() {
-        LlmCodingQuestion ok = coding(List.of(new LlmExample("6\n3", "2")), DIVIDE, List.of("6\n3"));
-        assertThat(AssessmentGenerator.codingLengthProblems(ok)).isEmpty();
-
-        LlmCodingQuestion stuck = coding(List.of(new LlmExample("6\n3", "2")), DIVIDE,
-                List.of("12345\n".repeat(2000)));
-        assertThat(AssessmentGenerator.codingLengthProblems(stuck)).anyMatch(p -> p.contains("a test input"));
-    }
-
-    private static LlmCodingQuestion coding(List<LlmExample> examples, String reference, List<String> testInputs) {
-        return new LlmCodingQuestion("Divide", "Return a divided by b.", List.of("a", "b"), examples,
-                "1 <= a, b <= 100", "class Solution {}", reference, HARNESS, testInputs);
-    }
 }

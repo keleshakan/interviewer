@@ -1,33 +1,32 @@
 package interviewer.inw.grading;
 
+import java.util.List;
+
 /** Score formulas. Scores are computed here, not by the model, so they stay consistent between assessments. */
 final class GradingScores {
+
+    /** How much of a point's weight each verdict earns: identifying a problem without a fix earns most of it. */
+    static final double PARTIAL_SHARE = 0.6;
 
     private GradingScores() {
     }
 
     /**
-     * 0-100: 80 points for passed tests plus 20 for the AI's 0-10 quality rating. Without tests
-     * ({@code testsTotal} null or 0) the quality rating, which then also judges correctness, is the whole score.
+     * 0-100: the share of the weighted points (planted issues or rubric points) the answer covers, a covered point
+     * counting fully and a partial one {@link #PARTIAL_SHARE}. 0 when there are no points.
      */
-    static int coding(Integer testsPassed, Integer testsTotal, int quality) {
-        int q = clamp(quality, 0, 10);
-        if (testsTotal == null || testsTotal == 0) {
-            return q * 10;
+    static int open(List<GradedItem> items) {
+        double total = 0;
+        double earned = 0;
+        for (GradedItem item : items) {
+            int weight = Math.max(1, item.weight());
+            total += weight;
+            earned += weight * switch (item.verdict()) {
+                case COVERED -> 1.0;
+                case PARTIAL -> PARTIAL_SHARE;
+                case MISSED -> 0.0;
+            };
         }
-        int passed = clamp(testsPassed == null ? 0 : testsPassed, 0, testsTotal);
-        return (int) Math.round(80.0 * passed / testsTotal) + 2 * q;
-    }
-
-    /** 0-100 from the tests alone, for when the AI code review is not available. */
-    static int testsOnly(int testsPassed, int testsTotal) {
-        if (testsTotal <= 0) {
-            return 0;
-        }
-        return (int) Math.round(100.0 * clamp(testsPassed, 0, testsTotal) / testsTotal);
-    }
-
-    static int clamp(int value, int min, int max) {
-        return Math.max(min, Math.min(max, value));
+        return total == 0 ? 0 : (int) Math.round(100 * earned / total);
     }
 }

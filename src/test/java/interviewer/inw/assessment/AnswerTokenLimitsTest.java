@@ -61,8 +61,11 @@ class AnswerTokenLimitsTest {
     }
 
     @Test
-    void theCodingCallFitsTwoLargeQuestionsAndTheRetryStaysWithinTheCap() {
-        assertThat(AssessmentGenerator.MAX_CODING_TOKENS).isGreaterThanOrEqualTo(2 * 2250);
+    void theCodeReviewCallFitsALongClassAndTheRetriesStayWithinTheCap() {
+        // About 7,000 characters of code (2,000 tokens) plus the issues and their fixes.
+        assertThat(AssessmentGenerator.MAX_CODE_REVIEW_TOKENS).isGreaterThanOrEqualTo(4000);
+        assertThat(AssessmentGenerator.MAX_CODE_REVIEW_TOKENS * 2).isLessThanOrEqualTo(LlmClient.MAX_RETRY_TOKENS);
+        assertThat(AssessmentGenerator.MAX_DESIGN_TOKENS * 2).isLessThanOrEqualTo(LlmClient.MAX_RETRY_TOKENS);
         assertThat(AssessmentGenerator.multipleChoiceTokens(10) * 2).isLessThanOrEqualTo(LlmClient.MAX_RETRY_TOKENS);
     }
 }

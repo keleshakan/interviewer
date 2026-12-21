@@ -15,17 +15,25 @@ class AssessmentSchemaTest {
     void everyFreeTextStringHasAnUpperBound() {
         List<String> unbounded = new ArrayList<>();
         collectUnboundedStrings(AssessmentSchema.multipleChoice(5, 3, 2), "$", unbounded);
-        collectUnboundedStrings(AssessmentSchema.coding(2), "$", unbounded);
+        collectUnboundedStrings(AssessmentSchema.codeReview(4), "$", unbounded);
+        collectUnboundedStrings(AssessmentSchema.design(), "$", unbounded);
         collectUnboundedStrings(AssessmentSchema.review(10), "$", unbounded);
         assertThat(unbounded).isEmpty();
     }
 
     @Test
-    void thereAreExactlyTwoCodingQuestionsAndNoClassicQuestion() {
-        Map<String, Object> coding = property(AssessmentSchema.coding(2), "codingQuestions");
-        assertThat(coding.get("minItems")).isEqualTo(2);
-        assertThat(coding.get("maxItems")).isEqualTo(2);
-        assertThat(property(AssessmentSchema.coding(2), "classicQuestion")).isNull();
+    void theReviewHasExactlyTheLevelsNumberOfIssuesAndTheDesignABoundedRubric() {
+        Map<String, Object> issues = property(AssessmentSchema.codeReview(5), "issues");
+        assertThat(issues.get("minItems")).isEqualTo(5);
+        assertThat(issues.get("maxItems")).isEqualTo(5);
+        assertThat((Integer) property(AssessmentSchema.codeReview(5), "code").get("maxLength"))
+                .isEqualTo(AssessmentSchema.MAX_REVIEW_CODE);
+
+        Map<String, Object> rubric = property(AssessmentSchema.design(), "rubric");
+        assertThat(rubric.get("minItems")).isEqualTo(AssessmentSchema.MIN_RUBRIC_ITEMS);
+        assertThat(rubric.get("maxItems")).isEqualTo(AssessmentSchema.MAX_RUBRIC_ITEMS);
+        Map<String, Object> weight = property(items(rubric), "weight");
+        assertThat(weight.get("enum")).isEqualTo(List.of(1, 2, 3));
     }
 
     @Test

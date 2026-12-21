@@ -10,7 +10,8 @@ import java.util.List;
  */
 public record GeneratedAssessment(
         List<MultipleChoiceQuestion> multipleChoiceQuestions,
-        List<CodingQuestion> codingQuestions
+        CodeReviewQuestion codeReview,
+        DesignQuestion design
 ) implements Serializable {
 
     /**
@@ -49,34 +50,46 @@ public record GeneratedAssessment(
     }
 
     /**
-     * A LeetCode-style problem: the candidate implements one method of {@code class Solution}. The hidden
-     * {@code harness} ({@code public class Main}) reads one parameter per input line, calls the solution and prints
-     * the result (see {@code JudgeProgram}). {@code harness}, {@code referenceSolution} and {@code testCases} are
-     * only used for grading and never sent to the browser. {@code testCases} is empty when no reliable tests could be
-     * built; the AI review then also judges correctness.
+     * A piece of code to review, with the issues planted in it. {@code issues} are only used for grading and shown
+     * after grading; they are never sent to the browser while the assessment runs.
      *
-     * @param difficulty     "Easy", "Medium" or "Medium-hard", from the level
-     * @param parameterNames the method's parameter names, one per input line, for showing the examples
+     * @param topic   one of the fixed topics, for the learning page
+     * @param context what the code is for, addressed to the candidate
      */
-    public record CodingQuestion(
+    public record CodeReviewQuestion(
+            String topic,
             String title,
-            String difficulty,
-            String description,
-            List<String> parameterNames,
-            List<Example> examples,
-            String constraints,
-            String starterCode,
-            String harness,
-            String referenceSolution,
-            List<TestCase> testCases
+            String context,
+            String code,
+            List<ReviewIssue> issues
     ) implements Serializable {
     }
 
-    /** An example shown with the problem: {@code input} has one parameter per line, in LeetCode notation. */
-    public record Example(String input, String output) implements Serializable {
+    /**
+     * An issue planted in the review code.
+     *
+     * @param category one of {@code AssessmentSchema.ISSUE_CATEGORIES}, such as BUG or SECURITY
+     * @param location the method or field it is in, as named in the code
+     */
+    public record ReviewIssue(String category, String location, String description, String fix)
+            implements Serializable {
     }
 
-    /** A hidden test: {@code expectedOutput} is what the reference solution printed for {@code input}. */
-    public record TestCase(String input, String expectedOutput) implements Serializable {
+    /**
+     * An architecture design question. {@code rubric} is only used for grading and shown after grading.
+     *
+     * @param topic one of the fixed topics, for the learning page
+     */
+    public record DesignQuestion(
+            String topic,
+            String title,
+            String scenario,
+            List<String> requirements,
+            List<RubricItem> rubric
+    ) implements Serializable {
+    }
+
+    /** One point a good design answer covers; {@code weight} is 1 (nice to have) to 3 (essential). */
+    public record RubricItem(String point, int weight) implements Serializable {
     }
 }

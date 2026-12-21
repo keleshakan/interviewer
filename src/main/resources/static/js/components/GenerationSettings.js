@@ -13,7 +13,6 @@ const GENERATION_PHASE_LABELS = {
     WRITING: 'Writing questions',
     CHECKING: 'Checking',
     REVIEWING: 'Reviewing',
-    TESTING: 'Testing',
     SAVING: 'Saving'
 };
 
@@ -21,7 +20,7 @@ const GenerationSettings = {
     template: `
         <section class="info-section generation" aria-labelledby="gen-heading">
             <h3 id="gen-heading">Generation</h3>
-            <p>Generates multiple-choice and coding questions in the background and saves the ones that pass every check in the question bank. It uses your Claude usage and stops at {{ threshold }}% of the limit, or when you press Stop.</p>
+            <p>Generates multiple-choice questions in the background and saves the ones that pass every check in the question bank. It uses your Claude usage and stops at {{ threshold }}% of the limit, or when you press Stop.</p>
 
             <div class="sr-only" role="status" aria-live="polite">{{ announcement }}</div>
 
@@ -55,10 +54,6 @@ const GenerationSettings = {
                             <label for="gen-target-mc">Stop after N multiple-choice questions per level (leave empty to run until stopped)</label>
                             <input id="gen-target-mc" type="number" min="1" max="10000" inputmode="numeric" v-model="targetMc" :disabled="busy">
                         </div>
-                        <div class="generation-field">
-                            <label for="gen-target-coding">Stop after N coding questions per level (leave empty to run until stopped)</label>
-                            <input id="gen-target-coding" type="number" min="1" max="10000" inputmode="numeric" v-model="targetCoding" :disabled="busy">
-                        </div>
                     </div>
 
                     <button type="submit" class="btn btn-primary" :disabled="busy || levels.length === 0">
@@ -82,8 +77,8 @@ const GenerationSettings = {
                     <template v-if="status.run">
                         <p v-if="status.startedAt">Elapsed: <strong>{{ elapsedText }}</strong></p>
                         <ul class="generation-counters">
-                            <li>Saved this run: {{ status.run.mcSaved }} multiple choice, {{ status.run.codingSaved }} coding</li>
-                            <li>Rejected by the checks: {{ status.run.mcRejected }} multiple choice, {{ status.run.codingRejected }} coding</li>
+                            <li>Saved this run: {{ status.run.mcSaved }} multiple choice</li>
+                            <li>Rejected by the checks: {{ status.run.mcRejected }} multiple choice</li>
                             <li>Duplicates skipped: {{ status.run.duplicates }}</li>
                             <li>Batches: {{ status.run.batches }} ({{ status.run.failedBatches }} failed)</li>
                         </ul>
@@ -116,24 +111,22 @@ const GenerationSettings = {
                         <table class="stat-table">
                             <caption>Questions in the bank</caption>
                             <thead>
-                                <tr><th scope="col">Level</th><th scope="col">Multiple choice</th><th scope="col">Coding</th></tr>
+                                <tr><th scope="col">Level</th><th scope="col">Multiple choice</th></tr>
                             </thead>
                             <tbody>
                                 <tr v-for="lv in stats.levels" :key="lv.level">
                                     <th scope="row">{{ lv.levelLabel }}</th>
                                     <td>{{ lv.mc }}<span v-if="lv.groups"> ({{ lv.groups.story }}/{{ lv.groups.code }}/{{ lv.groups.concept }})</span></td>
-                                    <td>{{ lv.coding }}</td>
                                 </tr>
                                 <tr>
                                     <th scope="row">Total</th>
                                     <td>{{ stats.totalMc }}</td>
-                                    <td>{{ stats.totalCoding }}</td>
                                 </tr>
                             </tbody>
                         </table>
-                        <p class="generation-note">Multiple choice split: story/code/concept.</p>
+                        <p class="generation-note">Multiple choice split: story/code/concept. The code review and design questions are always written when an assessment starts.<span v-if="stats.retired"> {{ stats.retired }} retired questions are not counted.</span></p>
                         <details>
-                            <summary>By topic and pattern</summary>
+                            <summary>By topic</summary>
                             <div v-for="lv in stats.levels" :key="'d-' + lv.level" class="generation-detail">
                                 <table class="stat-table">
                                     <caption>{{ lv.levelLabel }}: topics</caption>
@@ -141,14 +134,6 @@ const GenerationSettings = {
                                     <tbody>
                                         <tr v-if="!lv.topics || lv.topics.length === 0"><td colspan="2">None yet</td></tr>
                                         <tr v-for="t in lv.topics" :key="t.topic"><th scope="row">{{ t.topic }}</th><td>{{ t.count }}</td></tr>
-                                    </tbody>
-                                </table>
-                                <table class="stat-table">
-                                    <caption>{{ lv.levelLabel }}: coding patterns</caption>
-                                    <thead><tr><th scope="col">Pattern</th><th scope="col">Questions</th></tr></thead>
-                                    <tbody>
-                                        <tr v-if="!lv.patterns || lv.patterns.length === 0"><td colspan="2">None yet</td></tr>
-                                        <tr v-for="p in lv.patterns" :key="p.pattern"><th scope="row">{{ p.pattern }}</th><td>{{ p.count }}</td></tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -173,7 +158,6 @@ const GenerationSettings = {
                 { value: 'senior', label: 'Senior' }
             ],
             targetMc: '',
-            targetCoding: '',
             busy: false,
             stopping: false,
             announcement: '',
@@ -248,7 +232,6 @@ const GenerationSettings = {
     },
     methods: {
         kindText(kind) {
-            if (kind === 'CODING' || kind === 'CODE_QUESTION') return 'coding';
             if (kind === 'STORY' || kind === 'CODE' || kind === 'CONCEPT') return 'multiple choice (' + kind.toLowerCase() + ')';
             return 'multiple choice';
         },
@@ -361,14 +344,13 @@ const GenerationSettings = {
             this.error = '';
             if (!acknowledge) this.noGaugeMessage = '';
             const mc = this.targetValue(this.targetMc);
-            const coding = this.targetValue(this.targetCoding);
             const bad = v => v !== null && (!Number.isInteger(v) || v < 1 || v > 10000);
             if (this.levels.length === 0) {
                 this.error = 'Choose at least one level.';
                 return;
             }
-            if (bad(mc) || bad(coding)) {
-                this.error = 'Targets must be whole numbers from 1 to 10000, or empty.';
+            if (bad(mc)) {
+                this.error = 'The target must be a whole number from 1 to 10000, or empty.';
                 return;
             }
             this.busy = true;
@@ -379,7 +361,6 @@ const GenerationSettings = {
                     body: JSON.stringify({
                         levels: this.levelOptions.map(l => l.value).filter(v => this.levels.includes(v)),
                         targetMcPerLevel: mc,
-                        targetCodingPerLevel: coding,
                         acknowledgeNoGauge: acknowledge === true
                     })
                 });

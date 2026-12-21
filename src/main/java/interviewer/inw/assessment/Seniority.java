@@ -1,15 +1,12 @@
 package interviewer.inw.assessment;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 public enum Seniority {
     JUNIOR("junior", "Junior", "0-2 years of experience. Focus on fundamentals, basic data structures and simple algorithms.",
-            20, 20,
+            20, 15, 15,
             """
             - Story questions: fundamentals applied to a small, concrete situation at work: choosing the right
               collection, basic exception handling, simple SQL and HTTP requests.
@@ -18,11 +15,19 @@ public enum Seniority {
               concept. Readable, no tricks beyond the planned theme.
             - Concept questions: short and direct, on fundamentals: String and collection behaviour, exceptions,
               HTTP methods and status codes, simple SQL.
-            - Coding: two Easy LeetCode-style problems, each for about %d minutes: one loop, a hash map or a simple
-              technique; constraints up to 10^4, so a clear O(n) or O(n log n) solution is enough.
+            """,
+            """
+            One small class or a short service method of 40-60 lines, for about %d minutes of reading. Plant 3
+            issues a junior developer should notice: a plain bug (off-by-one, a null not handled, == on Strings,
+            a resource not closed), poor naming or duplication, and one simple security or validation gap.
+            """,
+            """
+            A small feature in one application, for about %d minutes: for example a REST endpoint with its data
+            model, validation and error handling, or a simple CRUD module. Ask for the classes or layers, the data
+            model, the endpoints and how errors are handled. No distributed systems.
             """),
     MID("mid", "Mid-Level", "2-5 years of experience. Focus on problem solving, clean code and REST APIs.",
-            20, 20,
+            20, 20, 20,
             """
             - Story questions: apply knowledge to a realistic production situation, such as SQL query and index
               behaviour, REST API design, a code smell or basic thread safety. Story: 3-4 sentences per paragraph,
@@ -32,11 +37,20 @@ public enum Seniority {
               read, not just recognising a keyword.
             - Concept questions: direct questions on common pitfalls and APIs: equals and hashCode, streams,
               generics, REST API design (status codes, idempotency, validation), transactions, indexes.
-            - Coding: two Medium LeetCode-style problems, each for about %d minutes, that need the right data
-              structure or a standard technique; constraints up to 10^5, so an O(n^2) solution is too slow.
+            """,
+            """
+            A Spring service with its controller or repository, 60-90 lines, for about %d minutes of reading.
+            Plant 4 issues: a logic bug, a transaction or persistence pitfall (N+1 queries, a missing @Transactional,
+            lazy loading outside a transaction), a security problem (SQL built from strings, missing authorization,
+            a secret in the code) and a design problem (a fat method, a wrong layer, a swallowed exception).
+            """,
+            """
+            A service of a medium-sized system, for about %d minutes: for example an order or booking service that
+            talks to a payment provider. Ask for the components, the data model, the API, how failures and retries
+            are handled and where caching or a queue would help. One database, possibly a message broker.
             """),
     SENIOR("senior", "Senior", "5+ years of experience. Focus on complex algorithms, system design, concurrency and optimization.",
-            20, 20,
+            20, 20, 25,
             """
             - Multiple choice: hard questions that challenge a developer with 5+ years of experience. Use topics such as
               subtle concurrency bugs (visibility, race conditions, deadlocks, CompletableFuture and thread pool pitfalls),
@@ -57,34 +71,50 @@ public enum Seniority {
               developer would expect.
             - Concept questions: hard and direct, testing deep knowledge rather than trivia: the Java Memory Model
               and happens-before, garbage collection, isolation levels, proxy behaviour.
-            - Coding: two hard Medium LeetCode-style problems, each for about %d minutes, that need an efficient
-              algorithm and careful edge-case handling; constraints up to 10^5 or more rule out a naive solution.
+            """,
+            """
+            Production-style code of 80-120 lines (a service with a scheduler, a cache, executors or a message
+            listener), for about %d minutes of reading. Plant 5 issues, most of them not visible from a single line:
+            a race condition or visibility problem, a resource or memory leak under load, a transaction or
+            consistency problem (a remote call inside a transaction, no idempotency on retries), a security problem
+            and an architecture problem (tight coupling, a blocking call on a request thread).
+            """,
+            """
+            A distributed system or a large part of one, for about %d minutes: for example a system taking a million
+            orders a day, a notification platform or a multi-tenant SaaS backend. Ask for the services and their
+            boundaries, the data model and storage choices, consistency and failure handling, scaling and the main
+            trade-offs, with numbers where they matter.
             """);
-
-    /** The guidance bullet for the coding questions; every other bullet is about the multiple-choice questions. */
-    private static final String CODING_BULLET = "- Coding:";
 
     private final String value;
     private final String label;
     private final String description;
     private final Duration multipleChoiceTime;
-    private final Duration codingTime;
-    private final String guidance;
+    private final Duration codeReviewTime;
+    private final Duration designTime;
+    private final String multipleChoiceGuidance;
+    private final String codeReviewGuidance;
+    private final String designGuidance;
 
     /**
+     * The minutes are also written into the code review and design guidance (their {@code %d}), so the LLM sizes
+     * those questions for the time the candidate actually gets.
+     *
      * @param multipleChoiceMinutes time for all multiple-choice questions together
-     * @param codingMinutes         time for each coding question; also written into the guidance, so the LLM sizes
-     *                              the problems for the time the candidate actually gets
-     * @param guidance              difficulty instructions; its {@code %d} is replaced by {@code codingMinutes}
+     * @param codeReviewMinutes     time for the code review question
+     * @param designMinutes         time for the architecture design question
      */
-    Seniority(String value, String label, String description, int multipleChoiceMinutes, int codingMinutes,
-              String guidance) {
+    Seniority(String value, String label, String description, int multipleChoiceMinutes, int codeReviewMinutes,
+              int designMinutes, String multipleChoiceGuidance, String codeReviewGuidance, String designGuidance) {
         this.value = value;
         this.label = label;
         this.description = description;
         this.multipleChoiceTime = Duration.ofMinutes(multipleChoiceMinutes);
-        this.codingTime = Duration.ofMinutes(codingMinutes);
-        this.guidance = guidance.formatted(codingMinutes);
+        this.codeReviewTime = Duration.ofMinutes(codeReviewMinutes);
+        this.designTime = Duration.ofMinutes(designMinutes);
+        this.multipleChoiceGuidance = multipleChoiceGuidance;
+        this.codeReviewGuidance = codeReviewGuidance.formatted(codeReviewMinutes);
+        this.designGuidance = designGuidance.formatted(designMinutes);
     }
 
     public static Optional<Seniority> fromValue(String value) {
@@ -108,36 +138,37 @@ public enum Seniority {
         return multipleChoiceTime;
     }
 
-    /** Time limit for each coding question. */
-    public Duration codingTime() {
-        return codingTime;
+    /** Time limit for the code review question. */
+    public Duration codeReviewTime() {
+        return codeReviewTime;
     }
 
-    /** Level-specific difficulty instructions for the LLM prompt. */
-    public String guidance() {
-        return guidance;
+    /** Time limit for the architecture design question. */
+    public Duration designTime() {
+        return designTime;
     }
 
-    /** The guidance for the multiple-choice questions: every bullet except the coding one. */
+    /** Level-specific difficulty instructions for the multiple-choice prompt. */
     public String multipleChoiceGuidance() {
-        return bullets().stream().filter(b -> !b.startsWith(CODING_BULLET)).collect(Collectors.joining());
+        return multipleChoiceGuidance;
     }
 
-    /** The guidance for the coding questions: only the coding bullet. */
-    public String codingGuidance() {
-        return bullets().stream().filter(b -> b.startsWith(CODING_BULLET)).collect(Collectors.joining());
+    /** How many issues are planted in the code review question; the guidance names the same number. */
+    public int codeReviewIssues() {
+        return switch (this) {
+            case JUNIOR -> 3;
+            case MID -> 4;
+            case SENIOR -> 5;
+        };
     }
 
-    /** The guidance split into its bullets (a bullet starts with "- " and runs over its indented lines). */
-    private List<String> bullets() {
-        List<String> bullets = new ArrayList<>();
-        for (String line : guidance.lines().toList()) {
-            if (line.startsWith("- ") || bullets.isEmpty()) {
-                bullets.add(line + "\n");
-            } else {
-                bullets.set(bullets.size() - 1, bullets.getLast() + line + "\n");
-            }
-        }
-        return bullets;
+    /** How long the review code is and which issues to plant in it. */
+    public String codeReviewGuidance() {
+        return codeReviewGuidance;
+    }
+
+    /** How big the system to design is and what the answer should cover. */
+    public String designGuidance() {
+        return designGuidance;
     }
 }

@@ -9,8 +9,8 @@ import java.time.Duration;
 /**
  * The time limits that apply: the production limits from {@link Seniority} multiplied by
  * {@code assessment.time-scale} and rounded to whole minutes (at least one). A scale of 1 gives the production
- * limits; a smaller scale keeps test runs short. The coding prompt keeps asking for a problem sized for the
- * production time, so the questions stay realistic.
+ * limits; a smaller scale keeps test runs short. The code review and design prompts keep asking for questions sized
+ * for the production time, so the questions stay realistic.
  */
 @Component
 public class TimeLimits {
@@ -31,8 +31,8 @@ public class TimeLimits {
 
     /** The limit of every section of {@code level}, in seconds. */
     public SectionSeconds limits(Seniority level) {
-        return new SectionSeconds(seconds(level, Section.MULTIPLE_CHOICE), seconds(level, Section.CODING),
-                seconds(level, Section.SECOND_CODING));
+        return new SectionSeconds(seconds(level, Section.MULTIPLE_CHOICE), seconds(level, Section.CODE_REVIEW),
+                seconds(level, Section.DESIGN));
     }
 
     private int seconds(Seniority level, Section section) {

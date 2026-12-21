@@ -15,7 +15,7 @@ import java.util.stream.Stream;
  * Decides what each question is about before the model writes it: a different topic for every multiple-choice
  * question, a different kind for every story, code and concept question (see {@link QuestionKinds}; at most one code
  * question asks what is wrong), a level-appropriate theme for every code snippet, a different setting, role and
- * opening line for every story, and a different algorithm pattern for each LeetCode-style coding question.
+ * opening line for every story, and a setting of their own for the code review and the design question.
  * Chosen here at random, because a model left to itself writes near-identical questions
  * ("You are a backend developer at ...").
  */
@@ -23,7 +23,8 @@ record QuestionPlan(
         List<StoryQuestion> storyQuestions,
         List<CodeQuestion> codeQuestions,
         List<ConceptQuestion> conceptQuestions,
-        List<CodingPlan> codingQuestions
+        OpenQuestion codeReview,
+        OpenQuestion design
 ) {
 
     private static final List<String> SETTINGS = List.of(
@@ -63,8 +64,15 @@ record QuestionPlan(
     record ConceptQuestion(String topic, Kind kind) {
     }
 
-    /** A coding question: a LeetCode-style problem of {@code difficulty} built on {@code pattern}. */
-    record CodingPlan(String difficulty, CodingPatterns.CodingPattern pattern) {
+    /**
+     * The code review or the design question: the kind of product it is set in and an invented company name. Null in
+     * a plan without that question.
+     */
+    record OpenQuestion(String setting, String company) {
+
+        String describe() {
+            return "Set it in " + setting + " called " + company + ".";
+        }
     }
 
     static QuestionPlan random(Seniority seniority, Random random) {
@@ -170,19 +178,19 @@ record QuestionPlan(
                             conceptKinds.get(i % conceptKinds.size())))
                     .toList();
         }
-        // Every coding question gets a different pattern, so the two problems need different techniques.
-        String difficulty = CodingPatterns.difficulty(seniority);
-        List<CodingPlan> codingQuestions = !live.contains(AssessmentPart.CODING) ? List.of()
-                : shuffled(CodingPatterns.forLevel(seniority), random).stream()
-                .limit(AssessmentSchema.CODING_QUESTIONS)
-                .map(pattern -> new CodingPlan(difficulty, pattern))
-                .toList();
-        return new QuestionPlan(storyQuestions, List.copyOf(codeQuestions), conceptQuestions, codingQuestions);
+        // The stories use the first settings and companies; the review and design question take the next ones.
+        int next = storyKinds.size();
+        OpenQuestion codeReview = live.contains(AssessmentPart.REVIEW)
+                ? new OpenQuestion(settings.get(next), companies.get(next)) : null;
+        OpenQuestion design = live.contains(AssessmentPart.DESIGN)
+                ? new OpenQuestion(settings.get(next + 1), companies.get(next + 1)) : null;
+        return new QuestionPlan(storyQuestions, List.copyOf(codeQuestions), conceptQuestions, codeReview, design);
     }
 
     /** The whole plan as prompt text (for the log). */
     String describe() {
-        return describeMultipleChoice() + describeCoding();
+        return describeMultipleChoice() + (codeReview == null ? "" : "Code review: " + codeReview.describe() + "\n")
+                + (design == null ? "" : "Design: " + design.describe() + "\n");
     }
 
     /** The multiple-choice part of the plan as prompt text. */
@@ -220,17 +228,6 @@ record QuestionPlan(
                 text.append(n + 1).append(". Topic: ").append(q.topic()).append('.').append(cover(q.topic()))
                         .append(' ').append(describe(q.kind())).append('\n');
             }
-        }
-        return text.toString();
-    }
-
-    /** The coding part of the plan as prompt text. */
-    String describeCoding() {
-        StringBuilder text = new StringBuilder("codingQuestions, in this order:\n");
-        for (int i = 0; i < codingQuestions.size(); i++) {
-            CodingPlan q = codingQuestions.get(i);
-            text.append(i + 1).append(". An original ").append(q.difficulty())
-                    .append(" LeetCode-style problem whose solution uses ").append(q.pattern().description()).append(".\n");
         }
         return text.toString();
     }

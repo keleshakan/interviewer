@@ -22,6 +22,12 @@ public class User {
     @Column(nullable = false, length = 20)
     private String role = "USER";
 
+    /**
+     * Whether this user's assessments have time limits. Null (rows from before this setting existed) means yes.
+     */
+    @Column(name = "timed_assessments")
+    private Boolean timedAssessments;
+
     public User() {
     }
 
@@ -60,5 +66,13 @@ public class User {
 
     public void setRole(String role) {
         this.role = role;
+    }
+
+    public boolean isTimedAssessments() {
+        return timedAssessments == null || timedAssessments;
+    }
+
+    public void setTimedAssessments(boolean timedAssessments) {
+        this.timedAssessments = timedAssessments;
     }
 }

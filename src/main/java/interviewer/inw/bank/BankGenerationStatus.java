@@ -10,15 +10,15 @@ public record BankGenerationStatus(BankRunState state, BankPhase phase, BankStop
                                    Options options, Long startedAt, Long finishedAt, long serverNow, Current current,
                                    Run run, LastError lastError, Usage usage) {
 
-    public record Options(List<String> levels, Integer targetMcPerLevel, Integer targetCodingPerLevel) {
+    public record Options(List<String> levels, Integer targetMcPerLevel) {
     }
 
-    /** The batch being written: {@code kind} is STORY, CODE, CONCEPT or CODING. */
+    /** The batch being written: {@code kind} is STORY, CODE or CONCEPT. */
     public record Current(String level, String levelLabel, String kind) {
     }
 
-    public record Run(int batches, int failedBatches, int mcSaved, int codingSaved, int mcRejected,
-                      int codingRejected, int duplicates, int consecutiveFailures) {
+    public record Run(int batches, int failedBatches, int mcSaved, int mcRejected, int duplicates,
+                      int consecutiveFailures) {
     }
 
     public record LastError(String message, long at) {

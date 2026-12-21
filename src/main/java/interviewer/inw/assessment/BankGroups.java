@@ -6,7 +6,7 @@ import java.util.Set;
 
 /**
  * Some whole groups built from stored questions, already in candidate form (options shuffled). A group that is not in
- * {@code parts} is empty here and has to be written live.
+ * {@code parts} is empty (or null for the code review and design question) here and has to be written live.
  *
  * @param refs the stored questions in it, for recording that the user was served them
  * @param seen how many of them this user was served before
@@ -16,7 +16,8 @@ public record BankGroups(
         List<GeneratedAssessment.MultipleChoiceQuestion> stories,
         List<GeneratedAssessment.MultipleChoiceQuestion> code,
         List<GeneratedAssessment.MultipleChoiceQuestion> concepts,
-        List<GeneratedAssessment.CodingQuestion> coding,
+        GeneratedAssessment.CodeReviewQuestion codeReview,
+        GeneratedAssessment.DesignQuestion design,
         List<QuestionRef> refs,
         int seen) {
 

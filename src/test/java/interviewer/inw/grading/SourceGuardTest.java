@@ -1,12 +1,8 @@
 package interviewer.inw.grading;
 
-import interviewer.inw.grading.CodeRunner.RunResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-
-import java.time.Duration;
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -221,36 +217,6 @@ class SourceGuardTest {
         assertThat(SourceGuard.violation(inSolution("int fileCount = 0; String profile = \"\"; int urls = 1;")))
                 .isEmpty();
         assertThat(SourceGuard.violation(inSolution("FileList list = null;"))).isEmpty();
-    }
-
-    /**
-     * The server's Judge helper uses java.lang.reflect.Array, so callers screen only the untrusted parts; the
-     * assembled program must still run.
-     */
-    @Test
-    void theJudgeHelperIsNotScreenedAndStillRuns() {
-        String solution = """
-                class Solution {
-                    public int[] twice(int[] values) {
-                        return Arrays.stream(values).map(v -> v * 2).toArray();
-                    }
-                }
-                """;
-        String harness = """
-                public class Main {
-                    public static void main(String[] args) {
-                        Judge.print(new Solution().twice(Judge.readIntArray()));
-                    }
-                }
-                """;
-        String program = JudgeProgram.assemble(solution, harness);
-
-        assertThat(SourceGuard.violation(solution)).isEmpty();
-        assertThat(SourceGuard.violation(harness)).isEmpty();
-        assertThat(SourceGuard.violation(program)).contains("java.lang.reflect, for reflection or code loading");
-
-        RunResult run = new CodeRunner(Duration.ofSeconds(5), 4096).execute(program, List.of("[1,2,3]")).runs().get(0);
-        assertThat(run.passed("[2,4,6]")).isTrue();
     }
 
     private static String inSolution(String statement) {

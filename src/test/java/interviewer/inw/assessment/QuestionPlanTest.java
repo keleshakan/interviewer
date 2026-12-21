@@ -126,24 +126,16 @@ class QuestionPlanTest {
     }
 
     @Test
-    void theTwoCodingQuestionsHaveTheLevelsDifficultyAndDifferentVaryingPatterns() {
-        for (Seniority level : Seniority.values()) {
-            Set<String> patterns = new HashSet<>();
-            for (int seed = 0; seed < 40; seed++) {
-                List<QuestionPlan.CodingPlan> coding = QuestionPlan.random(level, new Random(seed)).codingQuestions();
-                assertThat(coding).hasSize(AssessmentSchema.CODING_QUESTIONS);
-                assertThat(coding).extracting(QuestionPlan.CodingPlan::pattern).doesNotHaveDuplicates();
-                for (QuestionPlan.CodingPlan plan : coding) {
-                    assertThat(plan.difficulty()).isEqualTo(CodingPatterns.difficulty(level));
-                    assertThat(CodingPatterns.forLevel(level)).contains(plan.pattern());
-                    patterns.add(plan.pattern().name());
-                }
-            }
-            assertThat(patterns).hasSizeGreaterThan(3);
+    void theReviewAndTheDesignGetTheirOwnSettingAndCompanyNotAStorys() {
+        for (int seed = 0; seed < 40; seed++) {
+            QuestionPlan plan = QuestionPlan.random(Seniority.MID, new Random(seed));
+            Set<String> companies = new HashSet<>();
+            plan.storyQuestions().forEach(q -> companies.add(q.story().company()));
+            assertThat(companies.add(plan.codeReview().company())).isTrue();
+            assertThat(companies.add(plan.design().company())).isTrue();
+            assertThat(plan.codeReview().setting()).isNotBlank();
+            assertThat(plan.design().setting()).isNotBlank();
         }
-        assertThat(CodingPatterns.difficulty(Seniority.JUNIOR)).isEqualTo("Easy");
-        assertThat(CodingPatterns.difficulty(Seniority.MID)).isEqualTo("Medium");
-        assertThat(CodingPatterns.difficulty(Seniority.SENIOR)).isEqualTo("Medium-hard");
     }
 
     @Test
@@ -183,11 +175,9 @@ class QuestionPlanTest {
         ConceptQuestion concept = plan.conceptQuestions().getFirst();
         assertThat(text).contains("conceptQuestions, in this order:\n1. Topic: " + concept.topic() + "."
                 + TopicGuides.of(concept.topic()).map(g -> " Cover: " + g).orElse("") + " Kind: " + concept.kind().name() + ": " + concept.kind().instruction() + ".");
-        List<QuestionPlan.CodingPlan> coding = plan.codingQuestions();
-        assertThat(text).contains("codingQuestions, in this order:\n1. An original " + coding.get(0).difficulty()
-                + " LeetCode-style problem whose solution uses " + coding.get(0).pattern().description() + ".\n2. An original "
-                + coding.get(1).difficulty() + " LeetCode-style problem whose solution uses "
-                + coding.get(1).pattern().description() + ".");
+        assertThat(text).contains("Code review: Set it in " + plan.codeReview().setting() + " called "
+                + plan.codeReview().company() + ".\nDesign: Set it in " + plan.design().setting() + " called "
+                + plan.design().company() + ".");
         assertThat(text).doesNotContain("classic");
         assertThat(text).doesNotContain("You are");
     }
@@ -207,14 +197,14 @@ class QuestionPlanTest {
         Set<String> reserved = Set.of("Concurrency", "Collections", "Testing");
         for (long seed = 0; seed < 100; seed++) {
             QuestionPlan plan = QuestionPlan.random(level, new Random(seed), reserved,
-                    Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT, AssessmentPart.CODING));
+                    Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT, AssessmentPart.REVIEW));
 
             assertThat(plan.storyQuestions()).isEmpty();
             assertThat(plan.codeQuestions()).hasSize(AssessmentSchema.CODE_QUESTIONS);
             assertThat(plan.conceptQuestions()).hasSize(AssessmentSchema.CONCEPT_QUESTIONS);
-            assertThat(plan.codingQuestions()).hasSize(AssessmentSchema.CODING_QUESTIONS);
+            assertThat(plan.codeReview()).isNotNull();
+            assertThat(plan.design()).isNull();
             assertThat(topicsOf(plan)).hasSize(7).doesNotHaveDuplicates().doesNotContainAnyElementsOf(reserved);
-            assertThat(plan.codingQuestions()).extracting(q -> q.pattern().name()).doesNotHaveDuplicates();
         }
     }
 
@@ -226,8 +216,9 @@ class QuestionPlanTest {
         assertThat(plan.storyQuestions()).hasSize(AssessmentSchema.STORY_QUESTIONS);
         assertThat(plan.codeQuestions()).isEmpty();
         assertThat(plan.conceptQuestions()).isEmpty();
-        assertThat(plan.codingQuestions()).isEmpty();
-        assertThat(plan.describe()).doesNotContain("Topic: Exceptions").doesNotContain("LeetCode")
+        assertThat(plan.codeReview()).isNull();
+        assertThat(plan.design()).isNull();
+        assertThat(plan.describe()).doesNotContain("Topic: Exceptions").doesNotContain("Code review")
                 .doesNotContain("codeQuestions");
     }
 
@@ -267,9 +258,9 @@ class QuestionPlanTest {
         assertThat(QuestionPlan.canPlan(Seniority.MID, five, Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT)))
                 .isTrue();
         assertThat(QuestionPlan.canPlan(Seniority.MID, five, all)).isFalse();
-        // Coding questions need no topic.
+        // The review and design questions need no topic.
         assertThat(QuestionPlan.canPlan(Seniority.MID, Set.copyOf(AssessmentSchema.TOPICS),
-                Set.of(AssessmentPart.CODING))).isTrue();
+                Set.of(AssessmentPart.REVIEW, AssessmentPart.DESIGN))).isTrue();
         // Junior code themes cover seven topics; with five of them taken only two are left for three code questions.
         Set<String> themed = Set.of("Java Language", "Exceptions", "Collections", "Web & REST APIs", "Testing");
         assertThat(QuestionPlan.canPlan(Seniority.JUNIOR, themed, Set.of(AssessmentPart.CODE))).isFalse();
@@ -287,7 +278,7 @@ class QuestionPlanTest {
             for (long seed = 0; seed <= 300; seed++) {
                 QuestionPlan plan = QuestionPlan.random(level, new Random(seed));
                 assertThat(plan.codeQuestions()).extracting(CodeQuestion::topic).doesNotContainAnyElementsOf(NEW_TOPICS);
-                assertThat(plan.codingQuestions()).hasSize(AssessmentSchema.CODING_QUESTIONS);
+                assertThat(plan.codeReview()).isNotNull();
                 plan.storyQuestions().forEach(q -> storyTopics.add(q.topic()));
                 plan.conceptQuestions().forEach(q -> conceptTopics.add(q.topic()));
             }

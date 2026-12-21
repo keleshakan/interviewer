@@ -7,6 +7,7 @@ import interviewer.inw.learning.GradedQuestion;
 import interviewer.inw.learning.LearningService;
 import interviewer.inw.learning.SectionSeconds;
 import interviewer.inw.llm.LlmException;
+import interviewer.inw.user.UserService;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -53,14 +54,17 @@ public class AssessmentController {
     private final GradingService gradingService;
     private final Clock clock;
     private final TimeLimits timeLimits;
+    private final UserService userService;
 
     public AssessmentController(GenerationJobs generationJobs, LearningService learningService,
-                                GradingService gradingService, Clock clock, TimeLimits timeLimits) {
+                                GradingService gradingService, Clock clock, TimeLimits timeLimits,
+                                UserService userService) {
         this.generationJobs = generationJobs;
         this.learningService = learningService;
         this.gradingService = gradingService;
         this.clock = clock;
         this.timeLimits = timeLimits;
+        this.userService = userService;
     }
 
     /** The time limits of every level in seconds, keyed by level ("junior", "mid", "senior"). */
@@ -79,13 +83,15 @@ public class AssessmentController {
      * in progress.
      */
     @PostMapping("/start")
-    public ResponseEntity<?> start(HttpSession session) {
+    public ResponseEntity<?> start(HttpSession session, Principal principal) {
         String jobId = (String) session.getAttribute(GenerationController.SESSION_KEY);
         GenerationJob job = generationJobs.find(jobId).orElse(null);
         if (job == null) {
             session.removeAttribute(GenerationController.SESSION_KEY);
             return GenerationController.noJob();
         }
+        // Read before claiming: claiming hands the assessment out, a failure after it would lose it.
+        boolean timed = userService.settings(principal.getName()).timedAssessments();
         Optional<GeneratedAssessment> assessment = generationJobs.claim(jobId);
         if (assessment.isEmpty()) {
             return conflict(switch (job.status()) {
@@ -95,14 +101,25 @@ public class AssessmentController {
             });
         }
         session.removeAttribute(GenerationController.SESSION_KEY);
-        return ResponseEntity.ok(begin(session, job.level(), assessment.get()));
+        return ResponseEntity.ok(begin(session, job.level(), assessment.get(), timed));
     }
 
-    /** Puts the assessment into the session with the multiple-choice clock starting now. */
+    /** A timed assessment; see {@link #begin(HttpSession, Seniority, GeneratedAssessment, boolean)}. */
     AssessmentView begin(HttpSession session, Seniority seniority, GeneratedAssessment assessment) {
+        return begin(session, seniority, assessment, true);
+    }
+
+    /**
+     * Puts the assessment into the session with the multiple-choice section starting now.
+     *
+     * @param timed whether the sections have time limits (the user's setting when the assessment starts); without
+     *              them a section only ends when the candidate moves on, and the time used is still recorded
+     */
+    AssessmentView begin(HttpSession session, Seniority seniority, GeneratedAssessment assessment, boolean timed) {
         String id = UUID.randomUUID().toString();
         Instant now = clock.instant();
-        StoredAssessment stored = StoredAssessment.start(id, seniority, timeLimits.limits(seniority), assessment, now);
+        SectionSeconds limits = timed ? timeLimits.limits(seniority) : null;
+        StoredAssessment stored = StoredAssessment.start(id, seniority, limits, assessment, now);
         session.setAttribute(SESSION_KEY, stored);
         session.removeAttribute(FOCUS_KEY);
         return AssessmentView.from(id, seniority, assessment, TimingView.of(stored, now));
@@ -153,8 +170,8 @@ public class AssessmentController {
     }
 
     /**
-     * Ends the current section (multiple choice or the first coding question) with its answers and starts the clock
-     * of the next one.
+     * Ends the current section (multiple choice or the code review) with its answers and starts the clock of the
+     * next one.
      * A section can't be reopened, so its answers are final here.
      */
     @PostMapping("/advance")
@@ -178,11 +195,11 @@ public class AssessmentController {
         int seconds = secondsUsed(stored, now);
         StoredAssessment updated = switch (section) {
             case MULTIPLE_CHOICE -> stored.endMultipleChoice(late ? null : request.multipleChoiceAnswers(), seconds, now);
-            case CODING -> stored.endCoding(late ? "" : request.codingAnswer(), seconds, now);
-            case SECOND_CODING -> null;
+            case CODE_REVIEW -> stored.endCodeReview(late ? "" : orEmpty(request.reviewAnswer()), seconds, now);
+            case DESIGN -> null;
         };
         if (updated == null) {
-            return conflict("The second coding question is the last section: submit the assessment to finish it.");
+            return conflict("The design question is the last section: submit the assessment to finish it.");
         }
         session.setAttribute(SESSION_KEY, updated);
         return ResponseEntity.ok(new AdvanceResult(TimingView.of(updated, now), late));
@@ -195,14 +212,14 @@ public class AssessmentController {
         if (problem != null) {
             return problem;
         }
-        if (stored.section() != Section.SECOND_CODING) {
+        if (stored.section() != Section.DESIGN) {
             return conflict("Finish the earlier sections before submitting.");
         }
         Instant now = clock.instant();
         boolean late = isLate(stored, now) || isLateAfterLeaving(session, stored, now);
-        String secondCodingAnswer = late ? "" : orEmpty(request.codingAnswer());
-        SectionSeconds timeUsed = stored.timeUsed().withSecondCoding(secondsUsed(stored, now));
-        return ResponseEntity.ok(finish(stored, secondCodingAnswer, timeUsed, late, now, session, principal));
+        String designAnswer = late ? "" : orEmpty(request.designAnswer());
+        SectionSeconds timeUsed = stored.timeUsed().withDesign(secondsUsed(stored, now));
+        return ResponseEntity.ok(finish(stored, designAnswer, timeUsed, late, now, session, principal));
     }
 
     /**
@@ -211,7 +228,7 @@ public class AssessmentController {
      * as with {@link #submit}. Answers arriving more than {@link #GRACE} after that leave are not counted.
      */
     @PostMapping("/end")
-    public ResponseEntity<?> end(@RequestBody AdvanceRequest request, HttpSession session, Principal principal) {
+    public ResponseEntity<?> end(@RequestBody EndRequest request, HttpSession session, Principal principal) {
         StoredAssessment stored = (StoredAssessment) session.getAttribute(SESSION_KEY);
         ResponseEntity<?> problem = checkActive(stored, request.assessmentId());
         if (problem != null) {
@@ -227,19 +244,20 @@ public class AssessmentController {
         int seconds = secondsUsed(stored, now);
         StoredAssessment ended = switch (stored.section()) {
             case MULTIPLE_CHOICE -> stored.endMultipleChoice(late ? null : request.multipleChoiceAnswers(), seconds, now)
-                    .endCoding("", 0, now);
-            case CODING -> stored.endCoding(late ? "" : request.codingAnswer(), seconds, now);
-            case SECOND_CODING -> stored;
+                    .endCodeReview("", 0, now);
+            case CODE_REVIEW -> stored.endCodeReview(late ? "" : orEmpty(request.reviewAnswer()), seconds, now);
+            case DESIGN -> stored;
         };
-        String secondCodingAnswer = stored.section() == Section.SECOND_CODING && !late
-                ? orEmpty(request.codingAnswer()) : "";
-        SectionSeconds timeUsed = ended.timeUsed()
-                .withSecondCoding(stored.section() == Section.SECOND_CODING ? seconds : 0);
-        return ResponseEntity.ok(finish(ended, secondCodingAnswer, timeUsed, late, now, session, principal));
+        String designAnswer = stored.section() == Section.DESIGN && !late ? orEmpty(request.designAnswer()) : "";
+        SectionSeconds timeUsed = ended.timeUsed().withDesign(stored.section() == Section.DESIGN ? seconds : 0);
+        return ResponseEntity.ok(finish(ended, designAnswer, timeUsed, late, now, session, principal));
     }
 
-    /** Grades the multiple-choice answers, saves the result, starts grading the code and clears the session. */
-    private SubmissionResult finish(StoredAssessment stored, String secondCodingAnswer, SectionSeconds timeUsed,
+    /**
+     * Grades the multiple-choice answers, saves the result, starts grading the code review and design answers and
+     * clears the session.
+     */
+    private SubmissionResult finish(StoredAssessment stored, String designAnswer, SectionSeconds timeUsed,
                                     boolean late, Instant now, HttpSession session, Principal principal) {
         FocusLog log = focusLog(session, stored.id());
         FocusLoss focusLoss = log == null ? FocusLoss.NONE : log.result(now);
@@ -263,8 +281,8 @@ public class AssessmentController {
 
         // Saved before clearing the session, so a failed save can be retried by submitting again.
         Long resultId = learningService.record(principal.getName(), stored.level(), graded,
-                List.of(orEmpty(stored.codingAnswer()), secondCodingAnswer),
-                assessment.codingQuestions(), timeUsed, focusLoss);
+                assessment.codeReview(), orEmpty(stored.reviewAnswer()), assessment.design(), designAnswer,
+                timeUsed, focusLoss);
         session.removeAttribute(SESSION_KEY);
         session.removeAttribute(FOCUS_KEY);
         // Runs after the result is committed; the page polls GET /api/assessment/results/{id}/evaluation.
@@ -321,27 +339,34 @@ public class AssessmentController {
 
     /** Answers arriving this late are not counted: the section's time is over. */
     private static boolean isLate(StoredAssessment stored, Instant now) {
-        return now.isAfter(stored.deadline().plus(GRACE));
+        return stored.timed() && now.isAfter(stored.deadline().plus(GRACE));
     }
 
-    /** Time spent in the current section, at most its limit (the grace period doesn't count as time used). */
+    /**
+     * Time spent in the current section, at most its limit (the grace period doesn't count as time used). Without
+     * time limits it is not capped.
+     */
     private static int secondsUsed(StoredAssessment stored, Instant now) {
-        long seconds = Duration.between(stored.sectionStartedAt(), now).toSeconds();
-        return (int) Math.max(0, Math.min(seconds, stored.limit().toSeconds()));
+        long seconds = Math.max(0, Duration.between(stored.sectionStartedAt(), now).toSeconds());
+        if (stored.timed()) {
+            seconds = Math.min(seconds, stored.limit().toSeconds());
+        }
+        return (int) Math.min(seconds, Integer.MAX_VALUE);
     }
 
     /**
      * The assessment in progress. Sections are taken in order; answers of a finished section are kept here and
      * can't be changed any more.
      *
-     * @param limits                every section's time limit in seconds, fixed when the assessment starts
+     * @param limits                every section's time limit in seconds, fixed when the assessment starts; null for
+     *                              an assessment without time limits
      * @param multipleChoiceAnswers one entry per question (null: unanswered); null until that section ends
-     * @param codingAnswer          the answer to the first coding question; null until its section ends (the second
-     *                              one arrives with the submission)
+     * @param reviewAnswer          the code review; null until its section ends (the design answer arrives with the
+     *                              submission)
      */
     record StoredAssessment(String id, Seniority level, SectionSeconds limits, GeneratedAssessment assessment,
                             Section section, Instant sectionStartedAt, List<Integer> multipleChoiceAnswers,
-                            String codingAnswer, SectionSeconds timeUsed) implements Serializable {
+                            String reviewAnswer, SectionSeconds timeUsed) implements Serializable {
 
         static StoredAssessment start(String id, Seniority level, SectionSeconds limits,
                                       GeneratedAssessment assessment, Instant now) {
@@ -349,17 +374,22 @@ public class AssessmentController {
                     SectionSeconds.NONE);
         }
 
-        /** The current section's time limit. */
+        boolean timed() {
+            return limits != null;
+        }
+
+        /** The current section's time limit; only for a {@link #timed()} assessment. */
         Duration limit() {
             return Duration.ofSeconds(switch (section) {
                 case MULTIPLE_CHOICE -> limits.multipleChoice();
-                case CODING -> limits.coding();
-                case SECOND_CODING -> limits.secondCoding();
+                case CODE_REVIEW -> limits.codeReview();
+                case DESIGN -> limits.design();
             });
         }
 
+        /** When the current section ends; null without time limits. */
         Instant deadline() {
-            return sectionStartedAt.plus(limit());
+            return timed() ? sectionStartedAt.plus(limit()) : null;
         }
 
         StoredAssessment endMultipleChoice(List<Integer> answers, int seconds, Instant now) {
@@ -369,13 +399,13 @@ public class AssessmentController {
             for (int i = 0; i < count; i++) {
                 fixed.add(answers != null && i < answers.size() ? answers.get(i) : null);
             }
-            return new StoredAssessment(id, level, limits, assessment, Section.CODING, now, fixed, codingAnswer,
+            return new StoredAssessment(id, level, limits, assessment, Section.CODE_REVIEW, now, fixed, reviewAnswer,
                     timeUsed.withMultipleChoice(seconds));
         }
 
-        StoredAssessment endCoding(String answer, int seconds, Instant now) {
-            return new StoredAssessment(id, level, limits, assessment, Section.SECOND_CODING, now,
-                    multipleChoiceAnswers, answer, timeUsed.withCoding(seconds));
+        StoredAssessment endCodeReview(String answer, int seconds, Instant now) {
+            return new StoredAssessment(id, level, limits, assessment, Section.DESIGN, now,
+                    multipleChoiceAnswers, answer, timeUsed.withCodeReview(seconds));
         }
     }
 
@@ -422,32 +452,38 @@ public class AssessmentController {
     /**
      * The clock of the current section.
      *
-     * @param deadline  when the section ends, in epoch milliseconds (server time)
+     * @param deadline  when the section ends, in epoch milliseconds (server time); null without time limits
      * @param serverNow the server's time when this was sent, so the browser can correct for its own clock
-     * @param limits    the time limit of every section, in seconds
+     * @param limits    the time limit of every section, in seconds; null without time limits
      */
-    public record TimingView(String section, long deadline, long serverNow, SectionSeconds limits) {
+    public record TimingView(String section, Long deadline, long serverNow, SectionSeconds limits) {
         static TimingView of(StoredAssessment stored, Instant now) {
-            return new TimingView(stored.section().value(), stored.deadline().toEpochMilli(), now.toEpochMilli(),
-                    stored.limits());
+            Instant deadline = stored.deadline();
+            return new TimingView(stored.section().value(), deadline == null ? null : deadline.toEpochMilli(),
+                    now.toEpochMilli(), stored.limits());
         }
     }
 
     /**
-     * @param section               the section being ended: "mc" or "coding" (the first coding question)
+     * @param section               the section being ended: "mc" or "review"
      * @param multipleChoiceAnswers for "mc": one option index per question, null if unanswered
-     * @param codingAnswer          for "coding" (and for "coding2" when ending early, see {@code end}): the code
+     * @param reviewAnswer          for "review": the candidate's review of the code
      */
     public record AdvanceRequest(String assessmentId, String section, List<Integer> multipleChoiceAnswers,
-                                 String codingAnswer) {
+                                 String reviewAnswer) {
+    }
+
+    /** The answers of the current section when the assessment ends early (see {@code end}). */
+    public record EndRequest(String assessmentId, String section, List<Integer> multipleChoiceAnswers,
+                             String reviewAnswer, String designAnswer) {
     }
 
     /** @param late the answers arrived after the section's time was over and were not counted */
     public record AdvanceResult(TimingView timing, boolean late) {
     }
 
-    /** @param codingAnswer the answer to the second coding question, the last section */
-    public record SubmissionRequest(String assessmentId, String codingAnswer) {
+    /** @param designAnswer the answer to the design question, the last section */
+    public record SubmissionRequest(String assessmentId, String designAnswer) {
     }
 
     /** @param state "left" or "back" */
@@ -458,11 +494,11 @@ public class AssessmentController {
     }
 
     /**
-     * @param late      the second coding answer arrived after its time was over and was not counted
-     * @param focusLoss how often and how long the candidate left the page
-     * @param points    the multiple-choice points; the coding points and the total follow from the evaluation
+     * @param late           the design answer arrived after its time was over and was not counted
+     * @param focusLoss      how often and how long the candidate left the page
+     * @param points         the multiple-choice points; the other points and the total follow from the evaluation
+     * @param endedByLeaving the assessment ended because the candidate left the page {@link #MAX_LEAVES} times
      */
-    /** @param endedByLeaving the assessment ended because the candidate left the page {@link #MAX_LEAVES} times */
     public record SubmissionResult(Long resultId, int correctCount, int totalCount,
                                    List<QuestionResult> multipleChoiceResults, SectionSeconds timeUsed,
                                    SectionSeconds limits, boolean late, FocusLoss focusLoss, PointsView points,
@@ -472,12 +508,12 @@ public class AssessmentController {
     /**
      * Points known at submitting (see {@link AssessmentPoints}): 4 per correct multiple-choice question.
      *
-     * @param codingMax the highest points of each coding question
+     * @param answerMax the highest points of the code review and of the design answer
      */
-    public record PointsView(int multipleChoice, int multipleChoiceMax, int codingMax, int max) {
+    public record PointsView(int multipleChoice, int multipleChoiceMax, int answerMax, int max) {
         static PointsView of(int correct, int questionCount) {
             return new PointsView(AssessmentPoints.multipleChoice(correct),
-                    AssessmentPoints.multipleChoiceMax(questionCount), AssessmentPoints.CODING_MAX,
+                    AssessmentPoints.multipleChoiceMax(questionCount), AssessmentPoints.ANSWER_MAX,
                     AssessmentPoints.max(questionCount));
         }
     }
@@ -487,7 +523,8 @@ public class AssessmentController {
             String level,
             String levelLabel,
             List<MultipleChoiceView> multipleChoiceQuestions,
-            List<CodingQuestionView> codingQuestions,
+            CodeReviewView codeReview,
+            DesignView design,
             TimingView timing
     ) {
         static AssessmentView from(String id, Seniority seniority, GeneratedAssessment a, TimingView timing) {
@@ -495,7 +532,7 @@ public class AssessmentController {
                     .map(q -> new MultipleChoiceView(q.topic(), q.scenario(), q.code(), q.question(), q.options()))
                     .toList();
             return new AssessmentView(id, seniority.value(), seniority.label(), mc,
-                    a.codingQuestions().stream().map(CodingQuestionView::from).toList(), timing);
+                    CodeReviewView.from(a.codeReview()), DesignView.from(a.design()), timing);
         }
     }
 
@@ -503,30 +540,17 @@ public class AssessmentController {
                                      List<String> options) {
     }
 
-    /** The LeetCode-style problem as the candidate sees it: never the harness, reference solution or tests. */
-    public record CodingQuestionView(String title, String difficulty, String description, List<ExampleView> examples,
-                                     String constraints, String starterCode, boolean hasTests) {
-        static CodingQuestionView from(GeneratedAssessment.CodingQuestion q) {
-            List<String> names = q.parameterNames() == null ? List.of() : q.parameterNames();
-            List<ExampleView> examples = q.examples() == null ? List.of()
-                    : q.examples().stream().map(e -> ExampleView.of(e, names)).toList();
-            return new CodingQuestionView(q.title(), q.difficulty(), q.description(), examples, q.constraints(),
-                    q.starterCode(), q.testCases() != null && !q.testCases().isEmpty());
+    /** The code to review as the candidate sees it: never the planted issues. */
+    public record CodeReviewView(String title, String context, String code) {
+        static CodeReviewView from(GeneratedAssessment.CodeReviewQuestion q) {
+            return new CodeReviewView(q.title(), q.context(), q.code());
         }
     }
 
-    /** @param input "nums = [2,7,11,15], target = 9" when every input line has a parameter name, else the raw lines */
-    public record ExampleView(String input, String output) {
-        static ExampleView of(GeneratedAssessment.Example example, List<String> parameterNames) {
-            List<String> lines = example.input().strip().lines().map(String::strip).toList();
-            if (lines.size() != parameterNames.size()) {
-                return new ExampleView(String.join("\n", lines), example.output());
-            }
-            List<String> pairs = new ArrayList<>();
-            for (int i = 0; i < lines.size(); i++) {
-                pairs.add(parameterNames.get(i) + " = " + lines.get(i));
-            }
-            return new ExampleView(String.join(", ", pairs), example.output());
+    /** The design scenario as the candidate sees it: never the rubric. */
+    public record DesignView(String title, String scenario, List<String> requirements) {
+        static DesignView from(GeneratedAssessment.DesignQuestion q) {
+            return new DesignView(q.title(), q.scenario(), List.copyOf(q.requirements()));
         }
     }
 }

@@ -24,9 +24,10 @@ public interface QuestionSource {
     };
 
     /**
-     * A whole assessment (all multiple-choice and both coding questions) built from stored questions, or empty when
-     * that is not possible; the caller then generates live. Quick (database reads only), never calls the model and
-     * never throws.
+     * A whole assessment (every multiple-choice group, the code review and the design question) built from stored
+     * questions, or empty when that is not possible (today always: the code review and design questions are not
+     * stored yet); the caller then generates live. Quick (database reads only), never calls the model and never
+     * throws.
      */
     Optional<BankPick> pickFull(Seniority level, String username);
 

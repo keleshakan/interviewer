@@ -34,12 +34,17 @@ public class AssessmentResult {
     @Column(nullable = false)
     private Instant completedAt;
 
-    // Seconds spent in each timed section. Nullable: results saved before time limits existed have none.
+    // Seconds spent in each timed section. Nullable: results saved before time limits existed have none, and results
+    // from before 2026-12-21 have the two coding columns instead of the code review and design ones.
     private Integer multipleChoiceSeconds;
 
     private Integer codingSeconds;
 
     private Integer secondCodingSeconds;
+
+    private Integer codeReviewSeconds;
+
+    private Integer designSeconds;
 
     // How often and how long the candidate left the page (FocusLoss). Null for results saved before it was recorded.
     private Integer timesLeft;
@@ -107,13 +112,13 @@ public class AssessmentResult {
     }
 
     public SectionSeconds getTimeUsed() {
-        return new SectionSeconds(multipleChoiceSeconds, codingSeconds, secondCodingSeconds);
+        return new SectionSeconds(multipleChoiceSeconds, codeReviewSeconds, designSeconds);
     }
 
     public void setTimeUsed(SectionSeconds timeUsed) {
         this.multipleChoiceSeconds = timeUsed.multipleChoice();
-        this.codingSeconds = timeUsed.coding();
-        this.secondCodingSeconds = timeUsed.secondCoding();
+        this.codeReviewSeconds = timeUsed.codeReview();
+        this.designSeconds = timeUsed.design();
     }
 
     public List<QuestionAttempt> getAttempts() {

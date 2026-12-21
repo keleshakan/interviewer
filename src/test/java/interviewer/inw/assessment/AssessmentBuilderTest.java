@@ -2,8 +2,11 @@ package interviewer.inw.assessment;
 
 import interviewer.inw.assessment.AssessmentBuilder.Built;
 import interviewer.inw.assessment.AssessmentGenerator.GeneratedParts;
-import interviewer.inw.assessment.GeneratedAssessment.CodingQuestion;
+import interviewer.inw.assessment.GeneratedAssessment.CodeReviewQuestion;
+import interviewer.inw.assessment.GeneratedAssessment.DesignQuestion;
 import interviewer.inw.assessment.GeneratedAssessment.MultipleChoiceQuestion;
+import interviewer.inw.assessment.GeneratedAssessment.ReviewIssue;
+import interviewer.inw.assessment.GeneratedAssessment.RubricItem;
 import interviewer.inw.llm.LlmException;
 import org.junit.jupiter.api.Test;
 
@@ -20,6 +23,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Which groups come from the bank and which are written live, with fakes for both. */
 class AssessmentBuilderTest {
+
+    private static final Set<AssessmentPart> CHOICE_GROUPS =
+            Set.of(AssessmentPart.STORY, AssessmentPart.CODE, AssessmentPart.CONCEPT);
 
     private final List<String> events = new ArrayList<>();
     private final FakeGenerator generator = new FakeGenerator();
@@ -44,13 +50,14 @@ class AssessmentBuilderTest {
                 .toList();
     }
 
-    private static List<CodingQuestion> coding(String prefix) {
-        return List.of(codingQuestion(prefix + "1"), codingQuestion(prefix + "2"));
+    private static CodeReviewQuestion review(String title) {
+        return new CodeReviewQuestion("Spring", title, "context", "class A { }",
+                List.of(new ReviewIssue("BUG", "A", "wrong", "fix")));
     }
 
-    private static CodingQuestion codingQuestion(String title) {
-        return new CodingQuestion(title, "Medium", "Do it.", List.of("n"), List.of(), "small", "class Solution { }",
-                "harness", "reference", List.of());
+    private static DesignQuestion design(String title) {
+        return new DesignQuestion("Architecture", title, "scenario", List.of("r1", "r2", "r3"),
+                List.of(new RubricItem("point", 2)));
     }
 
     private static List<String> texts(GeneratedAssessment assessment) {
@@ -70,7 +77,7 @@ class AssessmentBuilderTest {
 
     @Test
     void theBankIsNotAskedWhenSwitchedOffOrTheUserIsUnknown() {
-        source.groups = Optional.of(bank(Set.of(AssessmentPart.CODING)));
+        source.groups = Optional.of(bank(CHOICE_GROUPS));
 
         assertThat(build(false, "alice").source()).isEqualTo(GenerationJob.Source.GENERATED);
         assertThat(build(true, null).source()).isEqualTo(GenerationJob.Source.GENERATED);
@@ -80,50 +87,49 @@ class AssessmentBuilderTest {
     }
 
     @Test
-    void onlyCodingFromTheBankWritesTheThreeChoiceGroupsLive() {
-        BankGroups bank = bank(Set.of(AssessmentPart.CODING));
+    void choiceGroupsFromTheBankWriteOnlyTheReviewAndTheDesignLive() {
+        BankGroups bank = bank(CHOICE_GROUPS);
         source.groups = Optional.of(bank);
 
         Built built = build(true, "alice");
 
         assertThat(generator.fullCalls).isZero();
-        assertThat(generator.partsCalls).hasSize(1);
-        assertThat(generator.partsCalls.getFirst().live).containsExactlyInAnyOrder(AssessmentPart.STORY,
-                AssessmentPart.CODE, AssessmentPart.CONCEPT);
+        assertThat(generator.partsCalls.getFirst().live)
+                .containsExactlyInAnyOrder(AssessmentPart.REVIEW, AssessmentPart.DESIGN);
+        QuestionPlan plan = generator.partsCalls.getFirst().plan;
+        assertThat(plan.codeReview()).isNotNull();
+        assertThat(plan.design()).isNotNull();
+        assertThat(plan.storyQuestions()).isEmpty();
+        assertThat(plan.codeQuestions()).isEmpty();
+        assertThat(plan.conceptQuestions()).isEmpty();
         assertThat(built.source()).isEqualTo(GenerationJob.Source.MIXED);
-        assertThat(built.refs()).containsExactlyElementsOf(bank.refs());
-        assertThat(built.assessment().codingQuestions()).isEqualTo(bank.coding());
+        assertThat(built.assessment().codeReview().title()).isEqualTo("live review");
+        assertThat(built.assessment().design().title()).isEqualTo("live design");
         // The live order of the ten questions: C1,S1,K1,S2,C2,S3,K2,C3,K3,K4.
         assertThat(texts(built.assessment())).containsExactly("C1?", "S1?", "K1?", "S2?", "C2?", "S3?", "K2?", "C3?",
                 "K3?", "K4?");
+        assertThat(built.refs()).hasSize(10).containsExactlyElementsOf(bank.refs());
         // The job hears about MIXED before the slow part starts.
         assertThat(events).containsExactly("source MIXED", "parts");
     }
 
     @Test
-    void choiceGroupsFromTheBankWriteOnlyCodingLive() {
-        BankGroups bank = bank(Set.of(AssessmentPart.STORY, AssessmentPart.CODE, AssessmentPart.CONCEPT));
-        source.groups = Optional.of(bank);
+    void storiesFromTheBankWriteTheOtherGroupsLive() {
+        source.groups = Optional.of(bank(Set.of(AssessmentPart.STORY)));
 
         Built built = build(true, "alice");
 
-        assertThat(generator.partsCalls.getFirst().live).containsExactly(AssessmentPart.CODING);
-        QuestionPlan plan = generator.partsCalls.getFirst().plan;
-        assertThat(plan.codingQuestions()).hasSize(2);
-        assertThat(plan.storyQuestions()).isEmpty();
-        assertThat(plan.codeQuestions()).isEmpty();
-        assertThat(plan.conceptQuestions()).isEmpty();
-        assertThat(built.assessment().codingQuestions()).extracting(CodingQuestion::title)
-                .containsExactly("live1", "live2");
+        assertThat(generator.partsCalls.getFirst().live).containsExactlyInAnyOrder(AssessmentPart.CODE,
+                AssessmentPart.CONCEPT, AssessmentPart.REVIEW, AssessmentPart.DESIGN);
+        assertThat(built.refs()).hasSize(3);
         assertThat(texts(built.assessment())).containsExactly("C1?", "S1?", "K1?", "S2?", "C2?", "S3?", "K2?", "C3?",
                 "K3?", "K4?");
-        assertThat(built.refs()).hasSize(10);
     }
 
     @Test
     void theLivePlanAvoidsTheTopicsOfTheStoredGroupsSoTheTenTopicsStayDifferent() {
         // Stories and concepts from the bank use seven topics, the code group is written live.
-        BankGroups bank = bank(Set.of(AssessmentPart.STORY, AssessmentPart.CONCEPT, AssessmentPart.CODING));
+        BankGroups bank = bank(Set.of(AssessmentPart.STORY, AssessmentPart.CONCEPT));
         source.groups = Optional.of(bank);
         Set<String> reserved = bank.topics();
         assertThat(reserved).hasSize(7);
@@ -141,20 +147,20 @@ class AssessmentBuilderTest {
 
     @Test
     void thePlannableCheckMatchesWhatTheLivePlanCanDo() {
-        source.groups = Optional.of(bank(Set.of(AssessmentPart.CODING)));
+        source.groups = Optional.of(bank(CHOICE_GROUPS));
         build(true, "alice");
 
         BiPredicate<Set<AssessmentPart>, Set<String>> plannable = source.plannable;
-        assertThat(plannable.test(Set.of(AssessmentPart.CODING), Set.of())).isTrue();
+        assertThat(plannable.test(CHOICE_GROUPS, Set.of())).isTrue();
         // Ten topics taken by stored questions (seven old and the three newest) leave four, but the live code and
-        // coding groups need three.
+        // concept groups need seven.
         Set<String> seven = new HashSet<>(AssessmentSchema.TOPICS.subList(0, 7));
         seven.addAll(AssessmentSchema.TOPICS.subList(11, 14));
         assertThat(plannable.test(Set.of(AssessmentPart.STORY, AssessmentPart.CONCEPT), seven)).isTrue();
         assertThat(plannable.test(Set.of(AssessmentPart.STORY), seven)).isFalse();
-        // Only the story group is left to write: three topics are free.
-        assertThat(plannable.test(Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT, AssessmentPart.CODING), seven))
-                .isTrue();
+        // Only the story group (and the review and design, which need no topic) is left to write.
+        assertThat(plannable.test(Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT), seven)).isTrue();
+        assertThat(plannable.test(CHOICE_GROUPS, new HashSet<>(AssessmentSchema.TOPICS))).isTrue();
     }
 
     @Test
@@ -169,7 +175,7 @@ class AssessmentBuilderTest {
 
     @Test
     void aFailureOfTheLivePartPropagatesAndLeavesNoRefs() {
-        source.groups = Optional.of(bank(Set.of(AssessmentPart.CODING)));
+        source.groups = Optional.of(bank(CHOICE_GROUPS));
         generator.partsFailure = new LlmException("The model is busy. Please try again.");
 
         assertThatThrownBy(() -> build(true, "alice")).isInstanceOf(LlmException.class)
@@ -178,7 +184,7 @@ class AssessmentBuilderTest {
 
     @Test
     void aCancelDuringTheLivePartStopsTheBuild() {
-        source.groups = Optional.of(bank(Set.of(AssessmentPart.CODING)));
+        source.groups = Optional.of(bank(CHOICE_GROUPS));
         generator.partsFailure = new GenerationCancelledException();
 
         assertThatThrownBy(() -> build(true, "alice")).isInstanceOf(GenerationCancelledException.class);
@@ -190,8 +196,7 @@ class AssessmentBuilderTest {
         List<MultipleChoiceQuestion> stories = List.of();
         List<MultipleChoiceQuestion> code = List.of();
         List<MultipleChoiceQuestion> concepts = List.of();
-        List<CodingQuestion> coding = List.of();
-        // Topic indexes: story 0-2, code 3-5, concept 6-9 (ten different topics need ten of the eleven).
+        // Topic indexes: story 0-2, code 3-5, concept 6-9 (ten different topics need ten of the fourteen).
         if (parts.contains(AssessmentPart.STORY)) {
             stories = questions("S", 3, 0);
             stories.forEach(q -> refs.add(new QuestionRef("MC", refs.size() + 1)));
@@ -204,11 +209,7 @@ class AssessmentBuilderTest {
             concepts = questions("K", 4, 6);
             concepts.forEach(q -> refs.add(new QuestionRef("MC", refs.size() + 1)));
         }
-        if (parts.contains(AssessmentPart.CODING)) {
-            coding = coding("bank");
-            coding.forEach(q -> refs.add(new QuestionRef("CODING", refs.size() + 1)));
-        }
-        return new BankGroups(parts, stories, code, concepts, coding, refs, 0);
+        return new BankGroups(parts, stories, code, concepts, null, null, refs, 0);
     }
 
     private final class FakeSource implements QuestionSource {
@@ -256,7 +257,7 @@ class AssessmentBuilderTest {
         public GeneratedAssessment generate(Seniority seniority, GenerationProgress progress) {
             fullCalls++;
             events.add("full");
-            return new GeneratedAssessment(List.of(), List.of());
+            return new GeneratedAssessment(List.of(), review("full review"), design("full design"));
         }
 
         @Override
@@ -271,7 +272,8 @@ class AssessmentBuilderTest {
                     live.contains(AssessmentPart.STORY) ? questions("S", 3, 0) : List.of(),
                     live.contains(AssessmentPart.CODE) ? questions("C", 3, 3) : List.of(),
                     live.contains(AssessmentPart.CONCEPT) ? questions("K", 4, 6) : List.of(),
-                    live.contains(AssessmentPart.CODING) ? coding("live") : List.of());
+                    live.contains(AssessmentPart.REVIEW) ? review("live review") : null,
+                    live.contains(AssessmentPart.DESIGN) ? design("live design") : null);
         }
     }
 }

@@ -7,7 +7,7 @@ const SENIORITY_LEVELS = [
 // The time limits of every level come from the server: they depend on its assessment.time-scale setting.
 let timeLimitsRequest = null;
 
-/** Resolves to { junior: { multipleChoice, coding, secondCoding }, ... } in seconds, or null if they can't be loaded. */
+/** Resolves to { junior: { multipleChoice, codeReview, design }, ... } in seconds, or null if they can't be loaded. */
 function loadTimeLimits() {
     if (!timeLimitsRequest) {
         timeLimitsRequest = fetch('/api/assessment/time-limits', { credentials: 'include' })
@@ -21,14 +21,14 @@ function loadTimeLimits() {
     return timeLimitsRequest;
 }
 
-/** A level's limits in whole minutes (coding: each coding question's), plus their total; null while unknown. */
+/** A level's limits in whole minutes, plus their total; null while unknown. */
 function limitMinutes(limits, level) {
     const seconds = limits && limits[level];
     if (!seconds) return null;
     const mc = Math.round(seconds.multipleChoice / 60);
-    const coding = Math.round(seconds.coding / 60);
-    const coding2 = Math.round(seconds.secondCoding / 60);
-    return { mc, coding, coding2, total: mc + coding + coding2 };
+    const review = Math.round(seconds.codeReview / 60);
+    const design = Math.round(seconds.design / 60);
+    return { mc, review, design, total: mc + review + design };
 }
 
 const SeniorityComponent = {
@@ -41,7 +41,7 @@ const SeniorityComponent = {
                 <div class="container">
                     <div class="dashboard-header">
                         <h2>Select Your Seniority</h2>
-                        <p class="subtitle-text">The assessment will be tailored to the level you choose. Each part is timed separately, and you can't go back to a part once you've moved on.</p>
+                        <p class="subtitle-text">The assessment will be tailored to the level you choose. {{ untimed ? 'Time limits are off (see Settings)' : 'Each part is timed separately' }}, and you can't go back to a part once you've moved on.</p>
                     </div>
 
                     <fieldset class="level-group dashboard-grid">
@@ -54,13 +54,14 @@ const SeniorityComponent = {
                         >
                             <input type="radio" class="sr-only level-radio" name="level" :value="level.value" v-model="selected"
                                    :aria-label="level.label"
-                                   :aria-describedby="'level-desc-' + level.value + (minutes(level.value) ? ' level-time-' + level.value : '')">
+                                   :aria-describedby="'level-desc-' + level.value + (untimed || minutes(level.value) ? ' level-time-' + level.value : '')">
                             <div class="card-icon" aria-hidden="true">{{ level.icon }}</div>
                             <h3>{{ level.label }}</h3>
                             <p :id="'level-desc-' + level.value">{{ level.description }}</p>
-                            <p v-if="minutes(level.value)" :id="'level-time-' + level.value" class="level-time">
+                            <p v-if="untimed" :id="'level-time-' + level.value" class="level-time">⏱ No time limit</p>
+                            <p v-else-if="minutes(level.value)" :id="'level-time-' + level.value" class="level-time">
                                 ⏱ {{ minutes(level.value).total }} min:
-                                {{ minutes(level.value).mc }} multiple choice, 2 × {{ minutes(level.value).coding }} coding
+                                {{ minutes(level.value).mc }} multiple choice, {{ minutes(level.value).review }} code review, {{ minutes(level.value).design }} design
                             </p>
                         </label>
                     </fieldset>
@@ -72,7 +73,7 @@ const SeniorityComponent = {
                                 switch to another tab, window or application. The first time, you'll see a warning when
                                 you come back. <strong>The second time, the assessment is submitted and finished at
                                 once</strong> with the answers you have given so far.</li>
-                            <li><strong>The clock keeps running</strong> while you are away. Time spent elsewhere is not
+                            <li v-if="!untimed"><strong>The clock keeps running</strong> while you are away. Time spent elsewhere is not
                                 given back.</li>
                             <li><strong>Work on your own.</strong> Don't use other websites, AI assistants or an IDE
                                 during the assessment.</li>
@@ -102,11 +103,15 @@ const SeniorityComponent = {
             // Leave detection is switched in AssessmentComponent.js (LEAVE_DETECTION_ENABLED, a global defined there,
             // read here at run time). While it is off, the leave rule is not announced.
             leaveDetectionEnabled: typeof LEAVE_DETECTION_ENABLED !== 'undefined' && LEAVE_DETECTION_ENABLED,
-            timeLimits: null
+            timeLimits: null,
+            // The user turned time limits off in Settings.
+            untimed: false
         };
     },
     async created() {
-        this.timeLimits = await loadTimeLimits();
+        const [limits, settings] = await Promise.all([loadTimeLimits(), loadUserSettings()]);
+        this.timeLimits = limits;
+        this.untimed = !!settings && settings.timedAssessments === false;
     },
     methods: {
         minutes(level) {

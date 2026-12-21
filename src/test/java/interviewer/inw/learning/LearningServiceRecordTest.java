@@ -1,8 +1,9 @@
 package interviewer.inw.learning;
 
-import interviewer.inw.assessment.GeneratedAssessment.CodingQuestion;
-import interviewer.inw.assessment.GeneratedAssessment.Example;
-import interviewer.inw.assessment.GeneratedAssessment.TestCase;
+import interviewer.inw.assessment.GeneratedAssessment.CodeReviewQuestion;
+import interviewer.inw.assessment.GeneratedAssessment.DesignQuestion;
+import interviewer.inw.assessment.GeneratedAssessment.ReviewIssue;
+import interviewer.inw.assessment.GeneratedAssessment.RubricItem;
 import interviewer.inw.assessment.Seniority;
 import interviewer.inw.user.User;
 import interviewer.inw.user.UserRepository;
@@ -18,70 +19,55 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** What {@link LearningService#record} keeps of the coding questions for the solution panel. */
+/** What {@link LearningService#record} saves of the code review and design answers. */
 class LearningServiceRecordTest {
+
+    private static final CodeReviewQuestion REVIEW = new CodeReviewQuestion("Spring", "Order lookup", "context",
+            "class OrderService {}", List.of(new ReviewIssue("SECURITY", "findByName", "SQL injection", "Bind it.")));
+    private static final DesignQuestion DESIGN = new DesignQuestion("Architecture", "URL shortener", "scenario",
+            List.of("Short links"), List.of(new RubricItem("Caches hot links", 3)));
 
     private final AssessmentResultRepository results = mock(AssessmentResultRepository.class);
     private final UserRepository users = mock(UserRepository.class);
     private final LearningService service = new LearningService(results, null, users);
 
-    private static CodingQuestion question(String title, String reference, List<TestCase> tests) {
-        return new CodingQuestion(title, "Medium", "Describe " + title, List.of("a"),
-                List.of(new Example("1", "2")), "limits", "// starter", "HARNESS_SECRET_MARKER", reference, tests);
-    }
-
-    private List<AnswerEvaluation> record(List<CodingQuestion> questions) {
+    private AssessmentResult record(CodeReviewQuestion review, String reviewAnswer, String designAnswer) {
         when(users.findByUsername("alice")).thenReturn(Optional.of(new User("alice", "x")));
         when(results.save(any())).thenAnswer(i -> i.getArgument(0));
-        service.record("alice", Seniority.MID, List.of(), List.of("one", "two"), questions,
+        service.record("alice", Seniority.MID, List.of(), review, reviewAnswer, DESIGN, designAnswer,
                 new SectionSeconds(1, 2, 3), FocusLoss.NONE);
         ArgumentCaptor<AssessmentResult> saved = ArgumentCaptor.forClass(AssessmentResult.class);
         verify(results).save(saved.capture());
-        return saved.getValue().getEvaluations();
+        return saved.getValue();
     }
 
     @Test
-    void bothEvaluationsGetTheirSnapshot() {
-        List<AnswerEvaluation> evaluations = record(List.of(
-                question("Sum", "ref one", List.of(new TestCase("TEST_INPUT_MARKER", "TEST_OUTPUT_MARKER"))),
-                question("Max", "ref two", List.of())));
+    void theReviewAndTheDesignArePendingWithTheirQuestion() {
+        AssessmentResult result = record(REVIEW, "my review", "my design");
+        List<AnswerEvaluation> evaluations = result.getEvaluations();
 
-        assertThat(evaluations).extracting(AnswerEvaluation::getReferenceSolution).containsExactly("ref one", "ref two");
-        assertThat(evaluations).extracting(AnswerEvaluation::getSolutionVerified).containsExactly(true, false);
-        assertThat(evaluations.getFirst().getProblemJson()).contains("\"title\":\"Sum\"", "Describe Sum", "limits")
-                .contains("\"input\":\"1\"");
-        assertThat(evaluations.get(1).getProblemJson()).contains("\"title\":\"Max\"");
+        assertThat(evaluations).extracting(AnswerEvaluation::getType)
+                .containsExactly(AnswerType.CODE_REVIEW, AnswerType.DESIGN);
+        assertThat(evaluations).extracting(AnswerEvaluation::getAnswer).containsExactly("my review", "my design");
+        assertThat(evaluations).extracting(AnswerEvaluation::getStatus).containsOnly(GradingStatus.PENDING);
+        // The hidden parts are kept, to be shown after grading.
+        assertThat(evaluations.getFirst().getProblemJson()).contains("\"title\":\"Order lookup\"", "SQL injection");
+        assertThat(evaluations.get(1).getProblemJson()).contains("\"title\":\"URL shortener\"", "Caches hot links");
+        assertThat(evaluations).extracting(AnswerEvaluation::getDetailsJson).containsOnlyNulls();
     }
 
     @Test
-    void theProblemJsonHasNoHarnessOrTests() {
-        List<AnswerEvaluation> evaluations = record(List.of(
-                question("Sum", "ref", List.of(new TestCase("TEST_INPUT_MARKER", "TEST_OUTPUT_MARKER"))),
-                question("Max", "ref", List.of())));
+    void theTimeUsedGoesIntoTheReviewAndDesignColumns() {
+        AssessmentResult result = record(REVIEW, "r", "d");
 
-        for (AnswerEvaluation evaluation : evaluations) {
-            assertThat(evaluation.getProblemJson()).doesNotContain("HARNESS_SECRET_MARKER", "TEST_INPUT_MARKER",
-                    "TEST_OUTPUT_MARKER", "harness", "testCases", "starterCode", "referenceSolution");
-            assertThat(evaluation.getReferenceSolution()).doesNotContain("HARNESS_SECRET_MARKER");
-        }
+        assertThat(result.getTimeUsed()).isEqualTo(new SectionSeconds(1, 2, 3));
     }
 
     @Test
-    void aShorterQuestionListLeavesTheLaterColumnsNull() {
-        List<AnswerEvaluation> evaluations = record(List.of(question("Sum", "ref", List.of())));
+    void aMissingAnswerIsSavedAsEmptyAndAMissingQuestionAsNull() {
+        AssessmentResult result = record(null, null, "d");
 
-        assertThat(evaluations.getFirst().getProblemJson()).isNotNull();
-        assertThat(evaluations.get(1).getProblemJson()).isNull();
-        assertThat(evaluations.get(1).getReferenceSolution()).isNull();
-        assertThat(evaluations.get(1).getSolutionVerified()).isNull();
-        assertThat(evaluations.get(1).getAnswer()).isEqualTo("two");
-    }
-
-    @Test
-    void aQuestionWithoutTestsOrReferenceIsStoredAsUnverified() {
-        List<AnswerEvaluation> evaluations = record(List.of(question("Sum", null, null), question("Max", "r", null)));
-
-        assertThat(evaluations.getFirst().getReferenceSolution()).isNull();
-        assertThat(evaluations.getFirst().getSolutionVerified()).isFalse();
+        assertThat(result.getEvaluations().getFirst().getAnswer()).isEmpty();
+        assertThat(result.getEvaluations().getFirst().getProblemJson()).isNull();
     }
 }

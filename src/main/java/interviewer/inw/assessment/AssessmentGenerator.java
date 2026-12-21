@@ -1,8 +1,6 @@
 package interviewer.inw.assessment;
 
 import interviewer.inw.grading.CodeRunner;
-import interviewer.inw.grading.JudgeProgram;
-import interviewer.inw.grading.SourceGuard;
 import interviewer.inw.llm.LlmClient;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -12,7 +10,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
@@ -22,7 +19,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
@@ -32,8 +28,8 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
- * Generates assessments with the LLM (Claude): the multiple-choice questions and the coding questions
- * in separate calls, with checks and rewrites of the multiple-choice questions in between.
+ * Generates assessments with the LLM (Claude): the multiple-choice questions, the code review question and the design
+ * question in separate calls, with checks and rewrites of the multiple-choice questions in between.
  */
 @Service
 public class AssessmentGenerator {
@@ -43,9 +39,6 @@ public class AssessmentGenerator {
             Questions must be original, unambiguous and appropriate for the given seniority level.
             Respond only with JSON matching the required schema.
             """;
-
-    /** With fewer working tests than this, the coding answer is graded by the AI review only. */
-    static final int MIN_TESTS = 3;
 
     /**
      * Output budget per multiple-choice question and per call. A senior question (three story paragraphs or a code
@@ -65,8 +58,17 @@ public class AssessmentGenerator {
     static final int CODE_TOKENS_PER_QUESTION = 1800;
     static final int CONCEPT_TOKENS_PER_QUESTION = 1000;
 
-    /** Two coding questions with statement, examples, starter code, reference solution, harness and tests: 2,500-4,500. */
-    static final int MAX_CODING_TOKENS = 10000;
+    /** The code review question: up to 120 lines of code (about 2,000 tokens) plus context and the issues. */
+    static final int MAX_CODE_REVIEW_TOKENS = 6000;
+
+    /** The design question: a scenario, a few requirements and a rubric of up to eight points. */
+    static final int MAX_DESIGN_TOKENS = 3000;
+
+    /**
+     * A code review question needs at least this many planted issues that can be found in its code (see
+     * {@link #toCodeReview}); with fewer the generation fails.
+     */
+    static final int MIN_REVIEW_ISSUES = 2;
 
     /** The output limit for a multiple-choice call that writes this many questions. */
     static int multipleChoiceTokens(int questions) {
@@ -116,9 +118,10 @@ public class AssessmentGenerator {
     }
 
     /**
-     * Writes the multiple-choice questions in three parallel calls (stories, code, concepts) beside the coding
-     * call, then checks the merged ten questions (rules, then a blind review by the model) and rewrites the flagged
-     * ones. Separate calls keep each prompt focused, give each part its own answer budget and shorten the wait.
+     * Writes the multiple-choice questions in three parallel calls (stories, code, concepts) beside the code review
+     * and design calls, then checks the merged ten questions (rules, then a blind review by the model) and rewrites
+     * the flagged ones. Separate calls keep each prompt focused, give each part its own answer budget and shorten the
+     * wait.
      */
     public GeneratedAssessment generate(Seniority seniority) {
         return generate(seniority, GenerationProgress.NONE);
@@ -140,18 +143,19 @@ public class AssessmentGenerator {
     GeneratedAssessment generate(Seniority seniority, QuestionPlan plan, GenerationProgress progress) {
         GeneratedParts parts = generateParts(seniority, plan, AssessmentPart.all(), progress);
         return new GeneratedAssessment(GeneratedAssessment.interleave(parts.stories(), parts.code(), parts.concepts()),
-                parts.coding());
+                parts.codeReview(), parts.design());
     }
 
     /**
-     * The questions of each group that was written, ready for the candidate; a group that was not asked for is empty.
-     * Each group is shuffled and cleaned of real names on its own, so the result of a group does not depend on the
-     * others.
+     * The questions of each group that was written, ready for the candidate; a group that was not asked for is empty
+     * (or null for the code review and the design question). Each group is shuffled and cleaned of real names on its
+     * own, so the result of a group does not depend on the others.
      */
     record GeneratedParts(List<GeneratedAssessment.MultipleChoiceQuestion> stories,
                           List<GeneratedAssessment.MultipleChoiceQuestion> code,
                           List<GeneratedAssessment.MultipleChoiceQuestion> concepts,
-                          List<GeneratedAssessment.CodingQuestion> coding) {
+                          GeneratedAssessment.CodeReviewQuestion codeReview,
+                          GeneratedAssessment.DesignQuestion design) {
     }
 
     /**
@@ -164,23 +168,27 @@ public class AssessmentGenerator {
         log.debug("Question plan:\n{}", plan.describe());
         boolean writesChoices = live.contains(AssessmentPart.STORY) || live.contains(AssessmentPart.CODE)
                 || live.contains(AssessmentPart.CONCEPT);
+        boolean writesOpen = live.contains(AssessmentPart.REVIEW) || live.contains(AssessmentPart.DESIGN);
 
         try (GenerationParts parts = new GenerationParts(pool)) {
             // Before any call, so a job cancelled while queued spends no quota.
-            progress.stage(writesChoices ? GenerationStage.WRITING_QUESTIONS : GenerationStage.WRITING_CODING);
-            // The coding call goes first: it is the slowest to finish, and the shorter parts then wait for a slot.
-            CodingPart coding = live.contains(AssessmentPart.CODING) ? startCoding(parts, seniority, plan) : null;
+            progress.stage(writesChoices ? GenerationStage.WRITING_QUESTIONS : GenerationStage.WRITING_OPEN_QUESTIONS);
+            // The code review call goes first: it is the slowest to finish, and the shorter parts then wait for a slot.
+            GenerationParts.Part<GeneratedAssessment.CodeReviewQuestion> review = live.contains(AssessmentPart.REVIEW)
+                    ? parts.start("code review", () -> writeCodeReview(seniority, plan)) : null;
+            GenerationParts.Part<GeneratedAssessment.DesignQuestion> design = live.contains(AssessmentPart.DESIGN)
+                    ? parts.start("design", () -> writeDesign(seniority, plan)) : null;
             GenerationParts.Part<LlmMultipleChoiceSet> stories = live.contains(AssessmentPart.STORY)
                     ? parts.start("stories", () -> writeGroup(seniority, plan, Group.STORY)) : null;
             GenerationParts.Part<LlmMultipleChoiceSet> code = live.contains(AssessmentPart.CODE)
                     ? parts.start("code", () -> writeGroup(seniority, plan, Group.CODE)) : null;
             GenerationParts.Part<LlmMultipleChoiceSet> concepts = live.contains(AssessmentPart.CONCEPT)
                     ? parts.start("concepts", () -> writeGroup(seniority, plan, Group.CONCEPT)) : null;
-            // A failure of the coding part also ends this wait.
+            // A failure of the review or design part also ends this wait.
             parts.awaitAll(Stream.of(stories, code, concepts).filter(Objects::nonNull)
                     .toArray(GenerationParts.Part<?>[]::new));
 
-            // Only this thread reports stages; the coding part is checked at every stage boundary.
+            // Only this thread reports stages; the review and design parts are checked at every stage boundary.
             GenerationProgress checked = stage -> {
                 parts.failIfAnyFailed();
                 progress.stage(stage);
@@ -200,17 +208,16 @@ public class AssessmentGenerator {
                 conceptQuestions = shuffleOptions(withoutRealNames(questions.group(Group.CONCEPT)));
             }
 
-            List<GeneratedAssessment.CodingQuestion> codingQuestions = List.of();
-            if (coding != null) {
-                // Normally already finished, so these two stages flash by. Reported already when nothing else is live.
+            if (writesOpen) {
+                // Normally already finished, so this stage flashes by. Reported already when nothing else is live.
                 if (writesChoices) {
-                    checked.stage(GenerationStage.WRITING_CODING);
+                    checked.stage(GenerationStage.WRITING_OPEN_QUESTIONS);
                 }
-                coding.awaitWritten();
-                checked.stage(GenerationStage.TESTING_CODING);
-                codingQuestions = coding.get();
+                parts.awaitAll(Stream.of(review, design).filter(Objects::nonNull)
+                        .toArray(GenerationParts.Part<?>[]::new));
             }
-            return new GeneratedParts(storyQuestions, codeQuestions, conceptQuestions, codingQuestions);
+            return new GeneratedParts(storyQuestions, codeQuestions, conceptQuestions,
+                    review == null ? null : review.get(), design == null ? null : design.get());
         }
     }
 
@@ -220,8 +227,8 @@ public class AssessmentGenerator {
     }
 
     /**
-     * Writes one group of questions for the question bank (3 story, 3 code or 4 concept questions, or 2 coding
-     * questions) and returns only the ones that came out clean, never rewriting. Runs on the calling thread, one model
+     * Writes one group of multiple-choice questions for the question bank (3 story, 3 code or 4 concept questions)
+     * and returns only the ones that came out clean, never rewriting. Runs on the calling thread, one model
      * call at a time, so the bank job stays within one {@code claude} process. Throws
      * {@link GenerationCancelledException} when {@code progress} does or the thread is interrupted.
      *
@@ -234,12 +241,11 @@ public class AssessmentGenerator {
     /** With a given plan, so tests can choose the kinds of the questions. */
     GeneratedBatch generateBatch(Seniority seniority, GeneratedBatch.Kind kind, QuestionPlan plan,
                                  GenerationProgress progress) {
-        if (!reviewEnabled && kind != GeneratedBatch.Kind.CODING) {
+        if (!reviewEnabled) {
             throw new IllegalStateException("The question bank needs assessment.review.enabled=true.");
         }
         try {
-            return kind == GeneratedBatch.Kind.CODING ? codingBatch(seniority, plan, progress)
-                    : multipleChoiceBatch(seniority, kind, plan, progress);
+            return multipleChoiceBatch(seniority, kind, plan, progress);
         } catch (GenerationCancelledException e) {
             throw e;
         } catch (RuntimeException e) {
@@ -255,7 +261,6 @@ public class AssessmentGenerator {
             case STORY -> Group.STORY;
             case CODE -> Group.CODE;
             case CONCEPT -> Group.CONCEPT;
-            case CODING -> throw new IllegalArgumentException(kind.name());
         };
         progress.stage(GenerationStage.WRITING_QUESTIONS);
         LlmMultipleChoiceSet written = writeGroup(seniority, plan, group);
@@ -271,7 +276,7 @@ public class AssessmentGenerator {
         Findings findings = find(seniority, plan, questions, progress);
         if (!findings.reviewCompleted()) {
             log.warn("The review of the {} questions did not complete; none of them is kept", group.field);
-            return new GeneratedBatch(seniority, kind, slots.size(), List.of(), List.of(), true);
+            return new GeneratedBatch(seniority, kind, slots.size(), List.of(), true);
         }
         List<GeneratedBatch.CheckedQuestion> clean = new ArrayList<>();
         for (Slot slot : slots) {
@@ -299,25 +304,7 @@ public class AssessmentGenerator {
                     verdict != null && verdict.status() == SnippetVerifier.Status.MATCH));
         }
         log.info("{} of {} {} questions passed every check", clean.size(), slots.size(), group.field);
-        return new GeneratedBatch(seniority, kind, slots.size(), List.copyOf(clean), List.of(), false);
-    }
-
-    private GeneratedBatch codingBatch(Seniority seniority, QuestionPlan plan, GenerationProgress progress) {
-        progress.stage(GenerationStage.WRITING_CODING);
-        LlmCodingSet output = askCoding(seniority, plan);
-        progress.stage(GenerationStage.TESTING_CODING);
-        List<GeneratedAssessment.CodingQuestion> tested = testCoding(output, plan);
-        List<GeneratedBatch.CheckedCoding> clean = new ArrayList<>();
-        for (int i = 0; i < tested.size(); i++) {
-            // No tests means the reference did not run or its outputs say nothing (see toCodingQuestion).
-            if (tested.get(i).testCases().size() >= MIN_TESTS) {
-                clean.add(new GeneratedBatch.CheckedCoding(plan.codingQuestions().get(i).pattern().name(),
-                        tested.get(i)));
-            }
-        }
-        log.info("{} of {} coding questions have working tests", clean.size(), tested.size());
-        return new GeneratedBatch(seniority, GeneratedBatch.Kind.CODING, tested.size(), List.of(),
-                List.copyOf(clean), false);
+        return new GeneratedBatch(seniority, kind, slots.size(), List.copyOf(clean), false);
     }
 
     /** What a group's first call writes and how many tokens it may use (the groups differ in length). */
@@ -358,32 +345,6 @@ public class AssessmentGenerator {
             throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
         }
         return output;
-    }
-
-    /** The coding questions, written and tested beside the multiple-choice calls. */
-    private record CodingPart(GenerationParts parts, GenerationParts.Part<List<GeneratedAssessment.CodingQuestion>> part,
-                              CountDownLatch written) {
-
-        /** Waits until the model's answer is written and checked (the reference runs may still be going). */
-        void awaitWritten() {
-            try {
-                written.await();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new GenerationCancelledException();
-            }
-            parts.failIfAnyFailed();
-        }
-
-        List<GeneratedAssessment.CodingQuestion> get() {
-            parts.awaitAll(part);
-            return part.get();
-        }
-    }
-
-    private CodingPart startCoding(GenerationParts parts, Seniority seniority, QuestionPlan plan) {
-        CountDownLatch written = new CountDownLatch(1);
-        return new CodingPart(parts, parts.start("coding", () -> writeCoding(seniority, plan, written)), written);
     }
 
     /** The questions with every real company, app or brand the model still wrote replaced (see {@link RealNames}). */
@@ -622,80 +583,160 @@ public class AssessmentGenerator {
     }
 
     /**
-     * Runs on a worker thread and never reports progress. {@code written} is released as soon as the model's answer
-     * is checked (also when that fails), so the job thread never waits for a part that has already given up.
+     * The code review question. Runs on a worker thread and never reports progress. Issues whose location cannot be
+     * found in the code are dropped (see {@link #toCodeReview}).
      */
-    private List<GeneratedAssessment.CodingQuestion> writeCoding(Seniority seniority, QuestionPlan plan,
-                                                                 CountDownLatch written) {
-        LlmCodingSet output;
-        try {
-            output = askCoding(seniority, plan);
-        } finally {
-            written.countDown();
-        }
-        return testCoding(output, plan);
+    GeneratedAssessment.CodeReviewQuestion writeCodeReview(Seniority seniority, QuestionPlan plan) {
+        LlmCodeReview output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
+                codeReviewPrompt(seniority, plan), "code_review_question",
+                AssessmentSchema.codeReview(seniority.codeReviewIssues()), MAX_CODE_REVIEW_TOKENS),
+                LlmCodeReview.class);
+        return toCodeReview(output);
     }
 
-    /** The model's coding answer, checked for size and length. */
-    private LlmCodingSet askCoding(Seniority seniority, QuestionPlan plan) {
-        LlmCodingSet output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
-                codingPrompt(seniority, plan), "coding", AssessmentSchema.coding(AssessmentSchema.CODING_QUESTIONS),
-                MAX_CODING_TOKENS),
-                LlmCodingSet.class);
-        if (!hasSize(output.codingQuestions(), AssessmentSchema.CODING_QUESTIONS)
-                || output.codingQuestions().stream().anyMatch(q -> q == null)) {
+    /** The design question. Runs on a worker thread and never reports progress. */
+    GeneratedAssessment.DesignQuestion writeDesign(Seniority seniority, QuestionPlan plan) {
+        LlmDesign output = llmClient.chatRetryingCutOff(new LlmClient.Prompt(SYSTEM_PROMPT,
+                designPrompt(seniority, plan), "design_question", AssessmentSchema.design(), MAX_DESIGN_TOKENS),
+                LlmDesign.class);
+        return toDesign(output);
+    }
+
+    /**
+     * Checks the model's code review question and turns it into the stored form. An issue counts only when its
+     * location (a method or field name) appears in the code, so the candidate can actually find it; at least
+     * {@link #MIN_REVIEW_ISSUES} must remain.
+     *
+     * @throws AssessmentGenerationException when the question is incomplete, too long or has too few findable issues
+     */
+    static GeneratedAssessment.CodeReviewQuestion toCodeReview(LlmCodeReview q) {
+        String code = q == null ? null : cleanCode(q.code());
+        if (q == null || code == null || isBlank(q.title()) || q.issues() == null) {
             throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
         }
-        // Coding questions are not rewritten: one that breaks the length limits fails the assessment.
-        for (LlmCodingQuestion q : output.codingQuestions()) {
-            List<String> tooLong = codingLengthProblems(q);
-            if (!tooLong.isEmpty()) {
-                log.warn("A coding question breaks the length limits: {}", String.join("; ", tooLong));
-                throw new AssessmentGenerationException(
-                        "The model returned a malformed question. Please try again.");
-            }
-        }
-        return output;
-    }
-
-    /** Runs each reference solution to build the hidden tests. */
-    private List<GeneratedAssessment.CodingQuestion> testCoding(LlmCodingSet output, QuestionPlan plan) {
-        List<GeneratedAssessment.CodingQuestion> coding = new ArrayList<>();
-        for (int i = 0; i < AssessmentSchema.CODING_QUESTIONS; i++) {
-            coding.add(toCodingQuestion(output.codingQuestions().get(i), plan.codingQuestions().get(i).difficulty()));
-        }
-        return List.copyOf(coding);
-    }
-
-    /** The fields of a coding question longer than {@link AssessmentSchema} allows (with the tolerance). */
-    static List<String> codingLengthProblems(LlmCodingQuestion q) {
         List<String> problems = new ArrayList<>();
         MultipleChoiceChecks.checkLength(problems, "the title", q.title(), AssessmentSchema.MAX_SHORT);
-        MultipleChoiceChecks.checkLength(problems, "the description", q.description(), AssessmentSchema.MAX_TEXT);
-        MultipleChoiceChecks.checkLength(problems, "the constraints", q.constraints(), AssessmentSchema.MAX_TEXT);
-        MultipleChoiceChecks.checkLength(problems, "the starter code", q.starterCode(), AssessmentSchema.MAX_CODE);
-        MultipleChoiceChecks.checkLength(problems, "the reference solution", q.referenceSolution(),
-                AssessmentSchema.MAX_CODE);
-        MultipleChoiceChecks.checkLength(problems, "the harness", q.harness(), AssessmentSchema.MAX_CODE);
-        if (q.parameterNames() != null) {
-            q.parameterNames().forEach(n -> MultipleChoiceChecks.checkLength(problems, "a parameter name", n,
-                    AssessmentSchema.MAX_SHORT));
+        MultipleChoiceChecks.checkLength(problems, "the context", q.context(), AssessmentSchema.MAX_TEXT);
+        MultipleChoiceChecks.checkLength(problems, "the code", code, AssessmentSchema.MAX_REVIEW_CODE);
+        List<GeneratedAssessment.ReviewIssue> issues = new ArrayList<>();
+        for (LlmReviewIssue issue : q.issues()) {
+            if (issue == null || isBlank(issue.description()) || isBlank(issue.location())) {
+                continue;
+            }
+            MultipleChoiceChecks.checkLength(problems, "an issue", issue.description(), AssessmentSchema.MAX_TEXT);
+            MultipleChoiceChecks.checkLength(problems, "a fix", issue.fix(), AssessmentSchema.MAX_TEXT);
+            String location = issue.location().strip();
+            if (!code.contains(location)) {
+                log.info("Dropping a planted issue whose location \"{}\" is not in the code", shorten(location));
+                continue;
+            }
+            String category = AssessmentSchema.ISSUE_CATEGORIES.contains(issue.category()) ? issue.category() : "BUG";
+            issues.add(new GeneratedAssessment.ReviewIssue(category, location, issue.description().strip(),
+                    issue.fix() == null ? "" : issue.fix().strip()));
         }
-        if (q.examples() != null) {
-            for (LlmExample e : q.examples()) {
-                if (e != null) {
-                    MultipleChoiceChecks.checkLength(problems, "an example input", e.input(),
-                            AssessmentSchema.MAX_SHORT);
-                    MultipleChoiceChecks.checkLength(problems, "an example output", e.output(),
-                            AssessmentSchema.MAX_SHORT);
-                }
+        if (!problems.isEmpty()) {
+            log.warn("The code review question breaks the length limits: {}", String.join("; ", problems));
+            throw new AssessmentGenerationException("The model returned a malformed question. Please try again.");
+        }
+        if (issues.size() < MIN_REVIEW_ISSUES) {
+            log.warn("Only {} planted issues of the code review question can be found in its code", issues.size());
+            throw new AssessmentGenerationException("The model returned a malformed question. Please try again.");
+        }
+        // Only the text the candidate reads gets invented names: the code must stay as the issues describe it.
+        return new GeneratedAssessment.CodeReviewQuestion(AssessmentSchema.canonicalTopic(q.topic()),
+                RealNames.replace(q.title().strip()), RealNames.replace(orEmptyText(q.context()).strip()), code,
+                List.copyOf(issues));
+    }
+
+    /**
+     * Checks the model's design question and turns it into the stored form.
+     *
+     * @throws AssessmentGenerationException when the question is incomplete, too long or has too small a rubric
+     */
+    static GeneratedAssessment.DesignQuestion toDesign(LlmDesign q) {
+        if (q == null || isBlank(q.title()) || isBlank(q.scenario()) || q.rubric() == null) {
+            throw new AssessmentGenerationException("The model returned an incomplete assessment. Please try again.");
+        }
+        List<String> problems = new ArrayList<>();
+        MultipleChoiceChecks.checkLength(problems, "the title", q.title(), AssessmentSchema.MAX_SHORT);
+        MultipleChoiceChecks.checkLength(problems, "the scenario", q.scenario(), AssessmentSchema.MAX_TEXT);
+        List<String> requirements = new ArrayList<>();
+        for (String requirement : q.requirements() == null ? List.<String>of() : q.requirements()) {
+            if (!isBlank(requirement)) {
+                MultipleChoiceChecks.checkLength(problems, "a requirement", requirement, AssessmentSchema.MAX_SHORT);
+                requirements.add(RealNames.replace(requirement.strip()));
             }
         }
-        if (q.testInputs() != null) {
-            q.testInputs().forEach(t -> MultipleChoiceChecks.checkLength(problems, "a test input", t,
-                    AssessmentSchema.MAX_SHORT));
+        List<GeneratedAssessment.RubricItem> rubric = new ArrayList<>();
+        for (LlmRubricItem item : q.rubric()) {
+            if (item == null || isBlank(item.point())) {
+                continue;
+            }
+            MultipleChoiceChecks.checkLength(problems, "a rubric point", item.point(), AssessmentSchema.MAX_SHORT);
+            int weight = item.weight() == null ? 2
+                    : Math.max(1, Math.min(AssessmentSchema.MAX_RUBRIC_WEIGHT, item.weight()));
+            rubric.add(new GeneratedAssessment.RubricItem(RealNames.replace(item.point().strip()), weight));
         }
-        return problems;
+        if (!problems.isEmpty()) {
+            log.warn("The design question breaks the length limits: {}", String.join("; ", problems));
+            throw new AssessmentGenerationException("The model returned a malformed question. Please try again.");
+        }
+        if (rubric.size() < AssessmentSchema.MIN_RUBRIC_ITEMS) {
+            log.warn("The design question has only {} rubric points", rubric.size());
+            throw new AssessmentGenerationException("The model returned a malformed question. Please try again.");
+        }
+        return new GeneratedAssessment.DesignQuestion(AssessmentSchema.canonicalTopic(q.topic()),
+                RealNames.replace(q.title().strip()), RealNames.replace(q.scenario().strip()),
+                List.copyOf(requirements), List.copyOf(rubric));
+    }
+
+    /** The prompt for the code review question. */
+    static String codeReviewPrompt(Seniority seniority, QuestionPlan plan) {
+        return """
+                Write a code review question for a programming assessment for a %s Java developer (%s)
+
+                The candidate reads realistic code that a colleague (or an AI assistant) wrote and writes a review:
+                the problems they find and how to fix them. This tests what a developer does most today: reading,
+                judging and correcting code they did not write.
+
+                Size and issues for this level:
+                %s
+                Plant exactly %d issues, each in a different method or field, of different categories where possible.
+                Write the issues first, then the code that contains them. The code must otherwise look like normal,
+                working production code: sensible names, no comment that hints at an issue, nothing that is obviously
+                planted. Every issue must be a real problem a senior reviewer would raise, not a matter of taste, and
+                its location must name the method or field exactly as it is spelled in the code.
+                Use Java 21 and, where it fits the level, Spring Boot and JPA. Never name a real company, app or brand;
+                invent names instead.
+                %s
+                """.formatted(seniority.label(), seniority.description(), seniority.codeReviewGuidance(),
+                seniority.codeReviewIssues(), plan.codeReview() == null ? "" : plan.codeReview().describe());
+    }
+
+    /** The prompt for the architecture design question. */
+    static String designPrompt(Seniority seniority, QuestionPlan plan) {
+        return """
+                Write an architecture design question for a programming assessment for a %s Java developer (%s)
+
+                The candidate answers in free text: the components, the data model, the API, how the design handles
+                failures and load, and the trade-offs of their choices. There is no single right answer, so the
+                rubric lists what a strong answer covers or decides; it is used for grading and never shown before.
+
+                Size for this level:
+                %s
+                The scenario states the numbers and constraints that make the important decisions necessary. The
+                requirements are what the system must do and the constraints it must meet. Every rubric point is
+                concrete and checkable in an answer (not "good design" but "keeps the order and the outbox event in
+                one transaction"), and together the points cover the decisions that matter most for this scenario.
+                Never name a real company, app or brand; invent names instead. Real technologies (PostgreSQL, Kafka,
+                Redis) are fine.
+                %s
+                """.formatted(seniority.label(), seniority.description(), seniority.designGuidance(),
+                plan.design() == null ? "" : plan.design().describe());
+    }
+
+    private static boolean isBlank(String text) {
+        return text == null || text.isBlank();
     }
 
     /**
@@ -779,43 +820,6 @@ public class AssessmentGenerator {
         return text.toString();
     }
 
-    /** The prompt for the LeetCode-style coding questions. */
-    static String codingPrompt(Seniority seniority, QuestionPlan plan) {
-        return """
-                Write coding questions for a programming assessment for a %s Java developer (%s)
-
-                Difficulty for this level:
-                %s
-                codingQuestions: exactly %d original LeetCode-style problems, each of the difficulty and pattern the
-                plan gives it, so the problems need different techniques. Do not reuse a well-known problem (such as
-                Two Sum or Valid Parentheses), never name a real company or app (such as Spotify or Uber), and do not
-                tell a story: state the task directly, as LeetCode does. The
-                candidate implements one public method of class Solution that takes the parameters and returns the
-                answer; the problem has no input reading or printing.
-                parameterNames are the method's parameter names in order. Every input (examples and testInputs) has
-                exactly one line per parameter, in LeetCode notation: an int as 9, a String as "abc", an int[] as
-                [2,7,11,15], a String[] as ["a","b"], an int[][] as [[1,2],[3,4]], a char[][] as
-                [["1","0"],["0","1"]]. Outputs use the same notation. Use only these parameter types and long,
-                boolean, double and List<Integer>.
-                starterCode is class Solution with the method's signature and a body with only a TODO comment and a
-                placeholder return value, so it compiles.
-                referenceSolution is the same class with the method fully and correctly implemented, efficient enough
-                for the constraints.
-                harness is public class Main: its main method reads each parameter in order with the Judge helper,
-                calls new Solution() and the method, and prints the returned value with Judge.print. Judge is
-                provided by the server and needs no import:
-                %s
-                examples are 2-3 small inputs with their outputs. constraints list the limits of every parameter, one
-                per line, such as 1 <= nums.length <= 10^4.
-                testInputs are 6-8 different small inputs (at most 10 short lines each) in the same format, including
-                edge cases such as the smallest input.
-                Inputs only: the expected outputs are computed by running referenceSolution.
-
-                Plan (follow it exactly):
-                %s""".formatted(seniority.label(), seniority.description(), seniority.codingGuidance(),
-                AssessmentSchema.CODING_QUESTIONS, JudgeProgram.describe().strip(), plan.describeCoding());
-    }
-
     private static String shorten(String text) {
         String oneLine = text == null ? "" : text.strip().replaceAll("\\s+", " ");
         return oneLine.length() <= 160 ? oneLine : oneLine.substring(0, 157) + "...";
@@ -862,114 +866,6 @@ public class AssessmentGenerator {
         return cleaned.isBlank() ? null : cleaned;
     }
 
-    /**
-     * Builds the hidden tests by running the reference solution (with its harness) on every input: its output is the
-     * expected output, which is more reliable than outputs the model works out in its head. Inputs the reference
-     * fails on are dropped. The example outputs are corrected the same way.
-     */
-    GeneratedAssessment.CodingQuestion toCodingQuestion(LlmCodingQuestion q, String difficulty) {
-        String reference = cleanCode(q.referenceSolution());
-        String harness = cleanCode(q.harness());
-        List<LlmExample> modelExamples = q.examples() == null ? List.of() : q.examples().stream()
-                .filter(e -> e != null && e.input() != null && !e.input().isBlank())
-                .toList();
-        List<String> inputs = distinctInputs(modelExamples.stream().map(LlmExample::input).toList(), q.testInputs());
-        List<CodeRunner.RunResult> runs = runReference(reference, harness, inputs);
-
-        // The reference's output for each input it ran correctly, by normalized input.
-        Map<String, String> outputs = new LinkedHashMap<>();
-        List<GeneratedAssessment.TestCase> built = new ArrayList<>();
-        for (int i = 0; i < runs.size(); i++) {
-            CodeRunner.RunResult run = runs.get(i);
-            String output = CodeRunner.normalizeOutput(run.output());
-            if (run.status() != CodeRunner.Status.OK || output.isEmpty()) {
-                continue;
-            }
-            built.add(new GeneratedAssessment.TestCase(inputs.get(i), output));
-            outputs.put(CodeRunner.normalizeOutput(inputs.get(i)), output);
-        }
-
-        List<GeneratedAssessment.Example> examples = new ArrayList<>();
-        for (LlmExample example : modelExamples) {
-            String output = outputs.get(CodeRunner.normalizeOutput(example.input()));
-            if (output == null) {
-                continue;
-            }
-            if (!output.equals(CodeRunner.normalizeOutput(example.output()))) {
-                log.info("Example output corrected from the reference solution");
-            }
-            examples.add(new GeneratedAssessment.Example(example.input().strip(), output));
-        }
-        if (examples.isEmpty()) {
-            // Nothing could be checked: show the model's examples rather than none.
-            modelExamples.forEach(e -> examples.add(new GeneratedAssessment.Example(e.input().strip(),
-                    e.output() == null ? "" : e.output().strip())));
-        }
-
-        // All-identical outputs (e.g. always 0) would let a placeholder solution pass every test.
-        long distinctOutputs = built.stream().map(GeneratedAssessment.TestCase::expectedOutput).distinct().count();
-        List<GeneratedAssessment.TestCase> tests = List.of();
-        if (built.size() >= MIN_TESTS && distinctOutputs >= 2) {
-            tests = List.copyOf(built);
-        } else if (!runs.isEmpty()) {
-            log.warn("Only {} usable tests ({} distinct outputs) from {} inputs: the coding answer is graded "
-                    + "by AI review only", built.size(), distinctOutputs, inputs.size());
-        }
-        List<String> parameterNames = q.parameterNames() == null ? List.of()
-                : q.parameterNames().stream().filter(n -> n != null && !n.isBlank()).map(String::strip).toList();
-        // Only the text the candidate reads: the code and its outputs must stay exactly as they ran.
-        return new GeneratedAssessment.CodingQuestion(RealNames.replace(q.title()), difficulty,
-                RealNames.replace(q.description()), parameterNames,
-                List.copyOf(examples), q.constraints(), cleanCode(q.starterCode()), harness, reference, tests);
-    }
-
-    /** The reference solution's result for each input, or an empty list (logged) when it cannot be run. */
-    private List<CodeRunner.RunResult> runReference(String reference, String harness, List<String> inputs) {
-        if (!codeRunner.isAvailable()) {
-            log.warn("No Java compiler (the app runs on a JRE): the coding answer is graded by AI review only");
-            return List.of();
-        }
-        if (reference == null || harness == null) {
-            log.warn("The model wrote no reference solution or harness: the coding answer is graded by AI review only");
-            return List.of();
-        }
-        Optional<String> blocked = SourceGuard.violation(reference).or(() -> SourceGuard.violation(harness));
-        if (blocked.isPresent()) {
-            log.warn("The reference solution or harness uses a blocked API ({}), so the coding answer is graded by "
-                    + "AI review only", blocked.get());
-            return List.of();
-        }
-        try {
-            CodeRunner.Execution execution = codeRunner.execute(JudgeProgram.assemble(reference, harness), inputs);
-            if (execution.compiled()) {
-                return execution.runs();
-            }
-            log.warn("The reference solution does not compile, so the coding answer is graded by AI review only:\n{}",
-                    execution.compileError());
-        } catch (RuntimeException e) {
-            // No stage follows this one, so an interrupted run is the last chance to notice a cancel.
-            GenerationCancelledException.throwIfInterrupted();
-            log.warn("Could not run the reference solution: the coding answer is graded by AI review only", e);
-        }
-        return List.of();
-    }
-
-    /** The examples first, then the test inputs, without duplicates. */
-    private static List<String> distinctInputs(List<String> exampleInputs, List<String> testInputs) {
-        Map<String, String> byNormalized = new LinkedHashMap<>();
-        for (List<String> group : Arrays.asList(exampleInputs, testInputs)) {
-            if (group == null) {
-                continue;
-            }
-            for (String input : group) {
-                if (input != null && !input.isBlank()) {
-                    byNormalized.putIfAbsent(CodeRunner.normalizeOutput(input), input.strip());
-                }
-            }
-        }
-        return List.copyOf(byNormalized.values());
-    }
-
     /** Shuffles each question's answers, so the correct position is random and always matches the answer text. */
     static List<GeneratedAssessment.MultipleChoiceQuestion> shuffleOptions(List<LlmMultipleChoice> questions) {
         return questions.stream()
@@ -996,8 +892,19 @@ public class AssessmentGenerator {
     ) {
     }
 
-    /** The JSON shape of the coding call; must stay in sync with {@link AssessmentSchema#coding}. */
-    record LlmCodingSet(List<LlmCodingQuestion> codingQuestions) {
+    /** The JSON shape of the code review call; must stay in sync with {@link AssessmentSchema#codeReview}. */
+    record LlmCodeReview(String topic, String title, String context, List<LlmReviewIssue> issues, String code) {
+    }
+
+    record LlmReviewIssue(String category, String location, String description, String fix) {
+    }
+
+    /** The JSON shape of the design call; must stay in sync with {@link AssessmentSchema#design}. */
+    record LlmDesign(String topic, String title, String scenario, List<String> requirements,
+                     List<LlmRubricItem> rubric) {
+    }
+
+    record LlmRubricItem(String point, Integer weight) {
     }
 
     /** A wrong answer and the misconception that leads to it; the mistake only steers the model. */
@@ -1070,21 +977,6 @@ public class AssessmentGenerator {
         }
     }
 
-    record LlmCodingQuestion(
-            String title,
-            String description,
-            List<String> parameterNames,
-            List<LlmExample> examples,
-            String constraints,
-            String starterCode,
-            String referenceSolution,
-            String harness,
-            List<String> testInputs
-    ) {
-    }
-
-    record LlmExample(String input, String output) {
-    }
 
     /**
      * A multiple-choice question from any group; {@code scenario} (the joined story) and {@code code} may be null.

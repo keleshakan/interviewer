@@ -59,7 +59,7 @@ final class SnippetProgram {
     /** An annotation; "user@example.com" in a string is not one (a letter comes before the @). */
     private static final Pattern ANNOTATION = Pattern.compile("(?<![\\w@])@\\s*([A-Za-z_][\\w.]*)");
     private static final Pattern MAIN = Pattern.compile("\\bstatic\\s+void\\s+main\\s*\\(");
-    /** Same idea as JudgeProgram.TOP_LEVEL_PUBLIC: a type declared public at the start of a line. */
+    /** A type declared public at the start of a line. */
     private static final Pattern TOP_LEVEL_PUBLIC = Pattern.compile(
             "^public\\s+(?=(?:final\\s+|abstract\\s+|sealed\\s+|non-sealed\\s+|static\\s+)*"
                     + "(?:class|record|enum|interface)\\b)", Pattern.MULTILINE);

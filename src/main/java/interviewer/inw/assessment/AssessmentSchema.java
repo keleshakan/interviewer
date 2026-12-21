@@ -5,18 +5,19 @@ import java.util.Map;
 
 import static interviewer.inw.llm.JsonSchemas.array;
 import static interviewer.inw.llm.JsonSchemas.bool;
+import static interviewer.inw.llm.JsonSchemas.integerBetween;
 import static interviewer.inw.llm.JsonSchemas.object;
 import static interviewer.inw.llm.JsonSchemas.oneOf;
 import static interviewer.inw.llm.JsonSchemas.props;
 import static interviewer.inw.llm.JsonSchemas.string;
 
 /**
- * JSON schemas for generating an assessment: one for the multiple-choice questions, one for the coding questions
- * and one for reviewing the multiple-choice questions. The schema makes the model answer with JSON of that shape
- * (including the number of questions). The API does not enforce length limits, so the MAX_* values below are only
- * told to the model; the Java checks on the answer enforce them ({@link MultipleChoiceChecks#lengthProblems} and
- * {@code AssessmentGenerator.codingLengthProblems}, with a 1.5x tolerance). Property order matters: the model writes the
- * fields in order, so it reasons before it answers.
+ * JSON schemas for generating an assessment: one for the multiple-choice questions, one for the code review question,
+ * one for the design question and one for reviewing the multiple-choice questions. The schema makes the model answer
+ * with JSON of that shape (including the number of questions). The API does not enforce length limits, so the MAX_*
+ * values below are only told to the model; the Java checks on the answer enforce them
+ * ({@link MultipleChoiceChecks#lengthProblems}, {@code AssessmentGenerator.toCodeReview} and {@code toDesign}, with a 1.5x
+ * tolerance). Property order matters: the model writes the fields in order, so it reasons before it answers.
  */
 final class AssessmentSchema {
 
@@ -91,9 +92,6 @@ final class AssessmentSchema {
                     + "answerFormat, about as long as correctAnswer, without a letter prefix")
     )), 3);
 
-    /** The number of LeetCode-style coding questions; each has its own timed section. */
-    static final int CODING_QUESTIONS = 2;
-
     private static final Map<String, Object> STORY_QUESTION = object(props(
         "topic", oneOf(TOPICS, "The topic this question tests"),
         // Chosen before the story is written, so the model commits to the planned kind of question.
@@ -136,28 +134,62 @@ final class AssessmentSchema {
         "wrongAnswers", WRONG_ANSWERS
     ));
 
-    private static final Map<String, Object> CODING_QUESTION = object(props(
-        "title", shortText("Problem title"),
-        "description", text("The LeetCode-style problem statement: what the method receives and what it "
-                + "returns, without a story and without any input or output format"),
-        "parameterNames", array(shortText("A parameter name of the method, in order"), 1, 4),
-        "examples", array(object(props(
-                "input", shortText("One parameter per line, in LeetCode notation such as [2,7,11,15] "
-                        + "or \"abc\""),
-                "output", shortText("The returned value in LeetCode notation")
-        )), 2, 3),
-        "constraints", text("LeetCode-style constraints, one per line, such as 1 <= nums.length <= 10^4"),
-        "starterCode", code("class Solution with the one public method, whose body is only a TODO "
-                + "comment and a placeholder return value", 0),
-        // Written after the starter code, so the model only has to fill in the method. Never shown.
-        "referenceSolution", code("The same class Solution with the method correctly implemented", 0),
-        "harness", code("public class Main whose main method reads every parameter with Judge, calls "
-                + "new Solution() and prints the result with Judge.print", 0),
-        "testInputs", array(shortText("A small test input in the same format as the example inputs: "
-                + "one parameter per line"), 6, 8)
-    ));
+
+    /** The code of a code review question: longer than a snippet, a whole small service. */
+    static final int MAX_REVIEW_CODE = 7000;
+
+    /** What the planted issues of a code review question can be about. */
+    static final List<String> ISSUE_CATEGORIES = List.of("BUG", "SECURITY", "PERFORMANCE", "CONCURRENCY",
+            "PERSISTENCE", "DESIGN");
+
+    /** The requirements of a design question and the points of its rubric. */
+    static final int MIN_REQUIREMENTS = 3;
+    static final int MAX_REQUIREMENTS = 6;
+    static final int MIN_RUBRIC_ITEMS = 5;
+    static final int MAX_RUBRIC_ITEMS = 8;
+    static final int MAX_RUBRIC_WEIGHT = 3;
 
     private AssessmentSchema() {
+    }
+
+    /**
+     * The schema for the code review question with exactly {@code issues} planted issues. The issues come before the
+     * code, so the model decides what to plant first and then writes code that contains it.
+     */
+    static Map<String, Object> codeReview(int issues) {
+        return object(props(
+                "topic", oneOf(TOPICS, "The topic the code is mainly about"),
+                "title", shortText("A short title for the code, such as \"Refund service\""),
+                "context", text("Two or three sentences addressed to the candidate: what the code does in its "
+                        + "application and that a colleague asks for a review before it is merged. Never hint at an "
+                        + "issue."),
+                "issues", array(object(props(
+                        "category", oneOf(ISSUE_CATEGORIES, "What kind of issue this is"),
+                        "location", shortText("The exact name of the method or field where the issue is, spelled "
+                                + "exactly as in the code, such as refund or retryCount"),
+                        "description", text("What is wrong and what goes wrong because of it, in one or two "
+                                + "sentences"),
+                        "fix", text("How to fix it, in one or two sentences")
+                )), issues),
+                "code", string("The complete Java code with every issue above in it, with real line breaks and no "
+                        + "markdown fences. No comment may point at an issue.", MIN_CODE_LENGTH, MAX_REVIEW_CODE)));
+    }
+
+    /** The schema for the architecture design question; the rubric is only used for grading, never shown. */
+    static Map<String, Object> design() {
+        return object(props(
+                "topic", oneOf(TOPICS, "The topic the design is mainly about"),
+                "title", shortText("A short title, such as \"Order service for a food delivery app\""),
+                "scenario", text("The situation addressed to the candidate as \"you\": the product, its users and "
+                        + "the numbers that matter (users, requests per second, data size). Invent a company name."),
+                "requirements", array(shortText("One requirement or constraint the design must meet"),
+                        MIN_REQUIREMENTS, MAX_REQUIREMENTS),
+                "rubric", array(object(props(
+                        "point", shortText("One thing a good answer covers or decides, such as \"Makes the payment "
+                                + "call idempotent with a key, so a retry cannot charge twice\""),
+                        "weight", integerBetween(1, MAX_RUBRIC_WEIGHT, "How important it is: 1 nice to have, "
+                                + "2 expected, 3 essential")
+                )), MIN_RUBRIC_ITEMS, MAX_RUBRIC_ITEMS)));
     }
 
     /** The listed topic spelled like the model wrote it in any letter case; other text is returned as it is. */
@@ -181,11 +213,6 @@ final class AssessmentSchema {
             groups.put("conceptQuestions", array(CONCEPT_QUESTION, conceptQuestions));
         }
         return object(groups);
-    }
-
-    /** The schema for the LeetCode-style coding questions. */
-    static Map<String, Object> coding(int codingQuestions) {
-        return object(props("codingQuestions", array(CODING_QUESTION, codingQuestions)));
     }
 
     /** The schema for a blind review of {@code questions} multiple-choice questions (see {@code QuestionReviewer}). */

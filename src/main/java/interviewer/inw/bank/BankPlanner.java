@@ -10,7 +10,7 @@ import java.util.Random;
 
 /**
  * Chooses what the next batch writes. Every batch fills the cell (level and kind) that is emptiest compared with the
- * size it has in one assessment (3 story, 3 code, 4 concept, 2 coding), so the bank stays usable for building whole
+ * size it has in one assessment (3 story, 3 code, 4 concept), so the bank stays usable for building whole
  * assessments and no level or kind is left behind.
  */
 final class BankPlanner {
@@ -23,23 +23,19 @@ final class BankPlanner {
         return switch (kind) {
             case STORY, CODE -> 3;
             case CONCEPT -> 4;
-            case CODING -> 2;
         };
     }
 
     /**
      * @return the next cell, or empty when every selected level has reached its targets
      */
-    Optional<Cell> next(BankCounts counts, List<Seniority> levels, Integer targetMc, Integer targetCoding,
-                        Random random) {
+    Optional<Cell> next(BankCounts counts, List<Seniority> levels, Integer targetMc, Random random) {
         List<Cell> best = new ArrayList<>();
         double lowest = Double.MAX_VALUE;
         for (Seniority level : levels) {
             BankCounts.Level have = counts.of(level);
             for (Kind kind : Kind.values()) {
-                boolean coding = kind == Kind.CODING;
-                Integer target = coding ? targetCoding : targetMc;
-                if (target != null && (coding ? have.coding() : have.mc()) >= target) {
+                if (targetMc != null && have.mc() >= targetMc) {
                     continue;
                 }
                 double score = (double) count(have, kind) / perAssessment(kind);
@@ -60,7 +56,6 @@ final class BankPlanner {
             case STORY -> have.story();
             case CODE -> have.code();
             case CONCEPT -> have.concept();
-            case CODING -> have.coding();
         };
     }
 }

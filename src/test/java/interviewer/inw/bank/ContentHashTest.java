@@ -29,11 +29,4 @@ class ContentHashTest {
         assertThat(ContentHash.multipleChoice("code", "story", "question")).isNotEqualTo(base);
         assertThat(ContentHash.multipleChoice(null, "code", "question")).isNotEqualTo(base);
     }
-
-    @Test
-    void codingHashUsesTitleAndDescription() {
-        assertThat(ContentHash.coding("Two Sum", "Find  two numbers"))
-                .isEqualTo(ContentHash.coding("two sum", "find two numbers"))
-                .isNotEqualTo(ContentHash.coding("Two Sum", "Find three numbers"));
-    }
 }

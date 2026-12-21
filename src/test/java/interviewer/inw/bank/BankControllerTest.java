@@ -22,14 +22,12 @@ class BankControllerTest {
 
     private final JsonMapper mapper = JsonMapper.builder().build();
     private final BankMultipleChoiceRepository mc = mock(BankMultipleChoiceRepository.class);
-    private final BankCodingQuestionRepository coding = mock(BankCodingQuestionRepository.class);
     private final BankController controller = new BankController(
-            new QuestionBank(mc, coding, Clock.systemUTC(), "test-model"), mock(BankGenerationService.class));
+            new QuestionBank(mc, Clock.systemUTC(), "test-model"), mock(BankGenerationService.class));
 
     @Test
     void anEmptyBankGivesZerosForAllThreeLevels() {
         when(mc.countByLevelGroupAndTopic()).thenReturn(Collections.emptyList());
-        when(coding.countByLevelAndPattern()).thenReturn(Collections.emptyList());
 
         JsonNode json = mapper.valueToTree(controller.stats());
 
@@ -44,7 +42,7 @@ class BankControllerTest {
 
     private final BankGenerationService generation = mock(BankGenerationService.class);
     private final BankController generationController = new BankController(
-            new QuestionBank(mc, coding, Clock.systemUTC(), "test-model"), generation);
+            new QuestionBank(mc, Clock.systemUTC(), "test-model"), generation);
 
     private static BankGenerationStatus status(BankRunState state) {
         return new BankGenerationStatus(state, null, null, null, null, null, null, 1L, null, null, null,
@@ -56,23 +54,22 @@ class BankControllerTest {
         when(generation.start(org.mockito.ArgumentMatchers.any())).thenReturn(status(BankRunState.RUNNING));
 
         ResponseEntity<?> response = generationController.start(new BankController.StartRequest(
-                List.of("junior", " MID "), 20, null, true));
+                List.of("junior", " MID "), 20, true));
 
         assertThat(response.getStatusCode().value()).isEqualTo(202);
         org.mockito.ArgumentCaptor<BankRunOptions> captor = org.mockito.ArgumentCaptor.forClass(BankRunOptions.class);
         org.mockito.Mockito.verify(generation).start(captor.capture());
         assertThat(captor.getValue().levels()).containsExactly(Seniority.JUNIOR, Seniority.MID);
         assertThat(captor.getValue().targetMcPerLevel()).isEqualTo(20);
-        assertThat(captor.getValue().targetCodingPerLevel()).isNull();
         assertThat(captor.getValue().acknowledgeNoGauge()).isTrue();
     }
 
     @Test
     void anUnknownOrMissingLevelIsA400WithAMessage() {
         for (BankController.StartRequest request : new BankController.StartRequest[] {null,
-                new BankController.StartRequest(null, null, null, null),
-                new BankController.StartRequest(List.of(), null, null, null),
-                new BankController.StartRequest(List.of("expert"), null, null, null)}) {
+                new BankController.StartRequest(null, null, null),
+                new BankController.StartRequest(List.of(), null, null),
+                new BankController.StartRequest(List.of("expert"), null, null)}) {
             try {
                 generationController.start(request);
                 org.assertj.core.api.Assertions.fail("expected a refusal");
@@ -133,8 +130,6 @@ class BankControllerTest {
     void theJsonHasCountsOnlyAndNoQuestionContent() {
         when(mc.countByLevelGroupAndTopic()).thenReturn(Collections.singletonList(
                 new Object[] {Seniority.MID, "code", "Collections", 5L}));
-        when(coding.countByLevelAndPattern()).thenReturn(Collections.singletonList(
-                new Object[] {Seniority.MID, "Stack", 2L}));
 
         String text = mapper.writeValueAsString(controller.stats());
         JsonNode json = mapper.readTree(text);
@@ -144,10 +139,9 @@ class BankControllerTest {
         }
         JsonNode mid = json.path("levels").get(1);
         assertThat(mid.path("mc").asInt()).isEqualTo(5);
-        assertThat(mid.path("coding").asInt()).isEqualTo(2);
+        assertThat(mid.has("coding")).isFalse();
         assertThat(mid.path("groups").path("code").asInt()).isEqualTo(5);
         assertThat(mid.path("topics").get(0).path("topic").asString()).isEqualTo("Collections");
-        assertThat(mid.path("patterns").get(0).path("count").asInt()).isEqualTo(2);
-        assertThat(json.path("total").asInt()).isEqualTo(7);
+        assertThat(json.path("total").asInt()).isEqualTo(5);
     }
 }

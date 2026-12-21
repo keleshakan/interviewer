@@ -32,6 +32,17 @@ public class UserService implements UserDetailsService {
                 .orElseThrow(() -> new UsernameNotFoundException("User not found: " + username));
     }
 
+    public UserSettings settings(String username) {
+        return UserSettings.of(findByUsername(username));
+    }
+
+    @Transactional
+    public UserSettings updateSettings(String username, UserSettings settings) {
+        User user = findByUsername(username);
+        user.setTimedAssessments(settings.timedAssessments());
+        return UserSettings.of(userRepository.save(user));
+    }
+
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
         User user = findByUsername(username);

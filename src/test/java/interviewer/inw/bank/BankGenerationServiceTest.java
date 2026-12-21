@@ -79,18 +79,18 @@ class BankGenerationServiceTest {
         private final List<String> saveLog = new CopyOnWriteArrayList<>();
 
         FakeBank() {
-            super(null, null, Clock.systemUTC(), "test-model");
+            super(null, Clock.systemUTC(), "test-model");
         }
 
-        void preload(Seniority level, int story, int code, int concept, int coding) {
-            counts.put(level, new int[] {story, code, concept, coding});
+        void preload(Seniority level, int story, int code, int concept) {
+            counts.put(level, new int[] {story, code, concept});
         }
 
         @Override
         public synchronized SaveResult saveMultipleChoice(Seniority level, List<McItem> items) {
             int saved = 0;
             int duplicates = 0;
-            int[] row = counts.computeIfAbsent(level, key -> new int[4]);
+            int[] row = counts.computeIfAbsent(level, key -> new int[3]);
             for (McItem item : items) {
                 if (hashes.add(ContentHash.multipleChoice(item.scenario(), item.code(), item.question()))) {
                     row[List.of("story", "code", "concept").indexOf(item.group())]++;
@@ -104,30 +104,14 @@ class BankGenerationServiceTest {
         }
 
         @Override
-        public synchronized SaveResult saveCoding(Seniority level, List<CodingItem> items) {
-            int saved = 0;
-            int duplicates = 0;
-            for (CodingItem item : items) {
-                if (hashes.add(ContentHash.coding(item.question().title(), item.question().description()))) {
-                    counts.computeIfAbsent(level, key -> new int[4])[3]++;
-                    saved++;
-                } else {
-                    duplicates++;
-                }
-            }
-            saveLog.add("coding " + level + " " + saved);
-            return new SaveResult(saved, duplicates);
-        }
-
-        @Override
         public synchronized BankCounts counts() {
             Map<Seniority, BankCounts.Level> levels = new EnumMap<>(Seniority.class);
-            counts.forEach((level, c) -> levels.put(level, new BankCounts.Level(c[0], c[1], c[2], c[3])));
+            counts.forEach((level, c) -> levels.put(level, new BankCounts.Level(c[0], c[1], c[2])));
             return new BankCounts(levels);
         }
 
         synchronized int total() {
-            return counts.values().stream().mapToInt(c -> c[0] + c[1] + c[2] + c[3]).sum();
+            return counts.values().stream().mapToInt(c -> c[0] + c[1] + c[2]).sum();
         }
     }
 
@@ -185,16 +169,12 @@ class BankGenerationServiceTest {
 
     private GeneratedBatch clean(Seniority level, Kind kind) {
         int n = unique.incrementAndGet();
-        if (kind == Kind.CODING) {
-            List<GeneratedBatch.CheckedCoding> coding = List.of(codingItem(n + "a"), codingItem(n + "b"));
-            return new GeneratedBatch(level, kind, 2, List.of(), coding, false);
-        }
         int size = kind == Kind.CONCEPT ? 4 : 3;
         List<GeneratedBatch.CheckedQuestion> mc = new ArrayList<>();
         for (int i = 0; i < size; i++) {
             mc.add(question(kind, "Question number " + n + " part " + i + " about topic " + kind));
         }
-        return new GeneratedBatch(level, kind, size, mc, List.of(), false);
+        return new GeneratedBatch(level, kind, size, mc, false);
     }
 
     private static GeneratedBatch.CheckedQuestion question(Kind kind, String text) {
@@ -202,16 +182,8 @@ class BankGenerationServiceTest {
                 text, "right", List.of("wrong one", "wrong two", "wrong three"), "because", false);
     }
 
-    private static GeneratedBatch.CheckedCoding codingItem(String id) {
-        return new GeneratedBatch.CheckedCoding("Stack", new GeneratedAssessment.CodingQuestion("Title " + id,
-                "Easy", "Description of problem " + id, List.of("n"),
-                List.of(new GeneratedAssessment.Example("1", "1")), "n up to 10", "class S {}", "harness", "reference",
-                List.of(new GeneratedAssessment.TestCase("1", "1"), new GeneratedAssessment.TestCase("2", "2"),
-                        new GeneratedAssessment.TestCase("3", "3"))));
-    }
-
     private static BankRunOptions options(Seniority... levels) {
-        return new BankRunOptions(List.of(levels), null, null, true);
+        return new BankRunOptions(List.of(levels), null, true);
     }
 
     private void observe(double utilization) {
@@ -293,7 +265,7 @@ class BankGenerationServiceTest {
         assertThat(bank.saveLog).hasSize(3);
         BankGenerationStatus status = service.status();
         assertThat(status.run().batches()).isEqualTo(3);
-        assertThat(status.run().mcSaved() + status.run().codingSaved()).isEqualTo(bank.total());
+        assertThat(status.run().mcSaved()).isEqualTo(bank.total());
         service.stop();
         waitForState(BankRunState.STOPPED);
     }
@@ -413,7 +385,7 @@ class BankGenerationServiceTest {
     @Test
     void tooManyBatchesThatAddNothingEndTheRun() {
         behaviour = (call, level, kind, progress) ->
-                new GeneratedBatch(level, Kind.STORY, 3, List.of(), List.of(), false);
+                new GeneratedBatch(level, Kind.STORY, 3, List.of(), false);
 
         service.start(options(Seniority.JUNIOR));
         waitForState(BankRunState.FAILED);
@@ -434,7 +406,7 @@ class BankGenerationServiceTest {
             if (call % 9 == 0) {
                 return clean(level, kind); // saves something after 8 empty batches
             }
-            return new GeneratedBatch(level, Kind.STORY, 3, List.of(), List.of(), false);
+            return new GeneratedBatch(level, Kind.STORY, 3, List.of(), false);
         };
 
         service.start(options(Seniority.JUNIOR));
@@ -447,7 +419,7 @@ class BankGenerationServiceTest {
 
     @Test
     void anUnexpectedCrashOfTheJobHasItsOwnStopReason() {
-        QuestionBank crashing = new QuestionBank(null, null, Clock.systemUTC(), "m") {
+        QuestionBank crashing = new QuestionBank(null, Clock.systemUTC(), "m") {
             @Override
             public BankCounts counts() {
                 throw new Error("boom");
@@ -551,8 +523,7 @@ class BankGenerationServiceTest {
             }
             // always the same three story questions, whatever kind the plan asked for
             return new GeneratedBatch(level, Kind.STORY, 3, List.of(question(Kind.STORY, "Same question one"),
-                    question(Kind.STORY, "Same question two"), question(Kind.STORY, "Same question three")),
-                    List.of(), false);
+                    question(Kind.STORY, "Same question two"), question(Kind.STORY, "Same question three")), false);
         };
 
         service.start(options(Seniority.JUNIOR));
@@ -573,8 +544,7 @@ class BankGenerationServiceTest {
                 return blockUntilInterrupted();
             }
             // four written, one kept
-            return new GeneratedBatch(level, Kind.CONCEPT, 4, List.of(question(Kind.CONCEPT, "Only good one")),
-                    List.of(), false);
+            return new GeneratedBatch(level, Kind.CONCEPT, 4, List.of(question(Kind.CONCEPT, "Only good one")), false);
         };
 
         service.start(options(Seniority.JUNIOR));
@@ -702,7 +672,7 @@ class BankGenerationServiceTest {
             if (call == 2) {
                 return blockUntilInterrupted();
             }
-            return new GeneratedBatch(level, Kind.STORY, 3, List.of(), List.of(), true);
+            return new GeneratedBatch(level, Kind.STORY, 3, List.of(), true);
         };
 
         service.start(options(Seniority.JUNIOR));
@@ -763,27 +733,26 @@ class BankGenerationServiceTest {
 
     @Test
     void theRunCompletesWhenTheTargetsAreReached() {
-        service.start(new BankRunOptions(List.of(Seniority.JUNIOR), 3, 2, true));
+        service.start(new BankRunOptions(List.of(Seniority.JUNIOR), 3, true));
         waitForState(BankRunState.COMPLETED);
 
         BankGenerationStatus status = service.status();
         assertThat(status.stopReason()).isEqualTo(BankStopReason.TARGET_REACHED);
         assertThat(status.run().mcSaved()).isGreaterThanOrEqualTo(3);
-        assertThat(status.run().codingSaved()).isEqualTo(2);
         assertThat(status.options().targetMcPerLevel()).isEqualTo(3);
         assertThat(status.phase()).isNull();
     }
 
     @Test
     void aLevelAlreadyAtItsTargetIsSkipped() {
-        bank.preload(Seniority.JUNIOR, 4, 3, 3, 2);
+        bank.preload(Seniority.JUNIOR, 4, 3, 3);
         List<Seniority> levels = new CopyOnWriteArrayList<>();
         behaviour = (call, level, kind, progress) -> {
             levels.add(level);
             return clean(level, kind);
         };
 
-        service.start(new BankRunOptions(List.of(Seniority.JUNIOR, Seniority.MID), 10, 2, true));
+        service.start(new BankRunOptions(List.of(Seniority.JUNIOR, Seniority.MID), 10, true));
         waitForState(BankRunState.COMPLETED);
 
         assertThat(levels).isNotEmpty().containsOnly(Seniority.MID);
@@ -835,7 +804,7 @@ class BankGenerationServiceTest {
 
     @Test
     void withoutAGaugeStartNeedsAnAcknowledgement() {
-        BankRunOptions unconfirmed = new BankRunOptions(List.of(Seniority.JUNIOR), null, null, false);
+        BankRunOptions unconfirmed = new BankRunOptions(List.of(Seniority.JUNIOR), null, false);
 
         assertRefused(() -> service.start(unconfirmed), 409, "NO_GAUGE");
 
@@ -855,11 +824,11 @@ class BankGenerationServiceTest {
 
     @Test
     void badInputIsRefusedWith400() {
-        assertRefused(() -> service.start(new BankRunOptions(List.of(), null, null, true)), 400, "NO_LEVEL");
-        assertRefused(() -> service.start(new BankRunOptions(null, null, null, true)), 400, "NO_LEVEL");
-        assertRefused(() -> service.start(new BankRunOptions(List.of(Seniority.MID), 0, null, true)), 400,
+        assertRefused(() -> service.start(new BankRunOptions(List.of(), null, true)), 400, "NO_LEVEL");
+        assertRefused(() -> service.start(new BankRunOptions(null, null, true)), 400, "NO_LEVEL");
+        assertRefused(() -> service.start(new BankRunOptions(List.of(Seniority.MID), 0, true)), 400,
                 "BAD_TARGET");
-        assertRefused(() -> service.start(new BankRunOptions(List.of(Seniority.MID), null, 10_001, true)), 400,
+        assertRefused(() -> service.start(new BankRunOptions(List.of(Seniority.MID), 10_001, true)), 400,
                 "BAD_TARGET");
         assertThat(service.status().state()).isEqualTo(BankRunState.IDLE);
     }
@@ -897,7 +866,7 @@ class BankGenerationServiceTest {
             return blockUntilInterrupted();
         };
 
-        service.start(new BankRunOptions(List.of(Seniority.JUNIOR, Seniority.MID), null, 5, false));
+        service.start(new BankRunOptions(List.of(Seniority.JUNIOR, Seniority.MID), 5, false));
         waitUntil(() -> service.status().phase() == BankPhase.REVIEWING);
 
         JsonNode json = mapper.valueToTree(service.status());
@@ -905,15 +874,15 @@ class BankGenerationServiceTest {
         assertThat(json.path("phase").asString()).isEqualTo("REVIEWING");
         assertThat(json.path("stopReason").isNull()).isTrue();
         assertThat(json.path("options").path("levels").get(0).asString()).isEqualTo("junior");
-        assertThat(json.path("options").path("targetMcPerLevel").isNull()).isTrue();
-        assertThat(json.path("options").path("targetCodingPerLevel").asInt()).isEqualTo(5);
+        assertThat(json.path("options").path("targetMcPerLevel").asInt()).isEqualTo(5);
+        assertThat(json.path("options").has("targetCodingPerLevel")).isFalse();
         assertThat(json.path("startedAt").asLong()).isEqualTo(NOW.toEpochMilli());
         assertThat(json.path("finishedAt").isNull()).isTrue();
         assertThat(json.path("current").path("level").asString()).isIn("junior", "mid");
         assertThat(json.path("current").path("levelLabel").asString()).isIn("Junior", "Mid-Level");
-        assertThat(json.path("current").path("kind").asString()).isIn("STORY", "CODE", "CONCEPT", "CODING");
-        for (String field : List.of("batches", "failedBatches", "mcSaved", "codingSaved", "mcRejected",
-                "codingRejected", "duplicates", "consecutiveFailures")) {
+        assertThat(json.path("current").path("kind").asString()).isIn("STORY", "CODE", "CONCEPT");
+        for (String field : List.of("batches", "failedBatches", "mcSaved", "mcRejected", "duplicates",
+                "consecutiveFailures")) {
             assertThat(json.path("run").path(field).isNumber()).as(field).isTrue();
         }
         JsonNode gauge = json.path("usage");

@@ -1,5 +1,5 @@
 const SettingsComponent = {
-    components: { AppNavbar, GenerationSettings },
+    components: { AppNavbar, AssessmentSettings, GenerationSettings },
     template: `
         <div class="main-app">
             <app-navbar></app-navbar>
@@ -8,13 +8,15 @@ const SettingsComponent = {
                 <div class="container">
                     <div class="dashboard-header">
                         <h2>Settings</h2>
-                        <p class="subtitle-text">Your account and the question bank</p>
+                        <p class="subtitle-text">Your account, assessments and the question bank</p>
                     </div>
 
                     <div class="info-section">
                         <h3>Account</h3>
                         <p>Username: <strong>{{ username }}</strong></p>
                     </div>
+
+                    <assessment-settings></assessment-settings>
 
                     <generation-settings></generation-settings>
 

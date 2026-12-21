@@ -94,9 +94,7 @@ public class BankGenerationService {
     private int batches;
     private int failedBatches;
     private int mcSaved;
-    private int codingSaved;
     private int mcRejected;
-    private int codingRejected;
     private int duplicates;
     private int consecutiveFailures;
     private int emptyBatches;
@@ -210,14 +208,13 @@ public class BankGenerationService {
         if (requested == null || requested.levels() == null || requested.levels().isEmpty()) {
             throw new BankStartException(400, "NO_LEVEL", "Choose at least one level.");
         }
-        for (Integer target : new Integer[] {requested.targetMcPerLevel(), requested.targetCodingPerLevel()}) {
-            if (target != null && (target < 1 || target > MAX_TARGET)) {
-                throw new BankStartException(400, "BAD_TARGET",
-                        "A target must be a whole number from 1 to " + MAX_TARGET + ", or empty for no limit.");
-            }
+        Integer target = requested.targetMcPerLevel();
+        if (target != null && (target < 1 || target > MAX_TARGET)) {
+            throw new BankStartException(400, "BAD_TARGET",
+                    "A target must be a whole number from 1 to " + MAX_TARGET + ", or empty for no limit.");
         }
         return new BankRunOptions(List.copyOf(new LinkedHashSet<>(requested.levels())), requested.targetMcPerLevel(),
-                requested.targetCodingPerLevel(), requested.acknowledgeNoGauge());
+                requested.acknowledgeNoGauge());
     }
 
     private void requireNotRunning() {
@@ -235,7 +232,7 @@ public class BankGenerationService {
         startedAt = clock.instant();
         finishedAt = null;
         current = null;
-        batches = failedBatches = mcSaved = codingSaved = mcRejected = codingRejected = duplicates = 0;
+        batches = failedBatches = mcSaved = mcRejected = duplicates = 0;
         consecutiveFailures = 0;
         emptyBatches = 0;
         lastErrorMessage = null;
@@ -279,8 +276,7 @@ public class BankGenerationService {
                         + percent(snapshot.highest()) + "% of " + describeWindow(snapshot) + " (limit "
                         + percent(settings.threshold()) + "%).");
             }
-            Optional<BankPlanner.Cell> next = planner.next(bank.counts(), run.levels(), run.targetMcPerLevel(),
-                    run.targetCodingPerLevel(), random);
+            Optional<BankPlanner.Cell> next = planner.next(bank.counts(), run.levels(), run.targetMcPerLevel(), random);
             if (next.isEmpty()) {
                 return new End(BankRunState.COMPLETED, BankStopReason.TARGET_REACHED,
                         "Finished: every selected level has reached its target.");
@@ -340,12 +336,6 @@ public class BankGenerationService {
     /** @return how many questions were added to the bank */
     private int save(GeneratedBatch batch) {
         setPhase(BankPhase.SAVING);
-        if (batch.kind() == GeneratedBatch.Kind.CODING) {
-            SaveResult result = batch.coding().isEmpty() ? new SaveResult(0, 0) : bank.saveCoding(batch.level(),
-                    batch.coding().stream().map(c -> new CodingItem(c.pattern(), c.question())).toList());
-            addCounts(0, result.saved(), 0, Math.max(0, batch.written() - batch.coding().size()), result.duplicates());
-            return result.saved();
-        }
         List<McItem> items = new ArrayList<>();
         for (GeneratedBatch.CheckedQuestion q : batch.mc()) {
             List<String> options = new ArrayList<>();
@@ -355,7 +345,7 @@ public class BankGenerationService {
                     q.question(), options, q.explanation(), q.verifiedByRun()));
         }
         SaveResult result = items.isEmpty() ? new SaveResult(0, 0) : bank.saveMultipleChoice(batch.level(), items);
-        addCounts(result.saved(), 0, Math.max(0, batch.written() - batch.mc().size()), 0, result.duplicates());
+        addCounts(result.saved(), Math.max(0, batch.written() - batch.mc().size()), result.duplicates());
         return result.saved();
     }
 
@@ -365,10 +355,9 @@ public class BankGenerationService {
             throw new GenerationCancelledException();
         }
         BankPhase next = switch (stage) {
-            case WRITING_QUESTIONS, WRITING_CODING, REWRITING -> BankPhase.WRITING;
+            case WRITING_QUESTIONS, WRITING_OPEN_QUESTIONS, REWRITING -> BankPhase.WRITING;
             case CHECKING_QUESTIONS -> BankPhase.CHECKING;
             case REVIEWING -> BankPhase.REVIEWING;
-            case TESTING_CODING -> BankPhase.TESTING;
         };
         setPhase(next);
         if (waitForCandidates()) {
@@ -474,11 +463,9 @@ public class BankGenerationService {
         current = cell;
     }
 
-    private synchronized void addCounts(int mc, int coding, int mcRejectedNow, int codingRejectedNow, int duplicatesNow) {
+    private synchronized void addCounts(int mc, int mcRejectedNow, int duplicatesNow) {
         mcSaved += mc;
-        codingSaved += coding;
         mcRejected += mcRejectedNow;
-        codingRejected += codingRejectedNow;
         duplicates += duplicatesNow;
     }
 
@@ -515,8 +502,8 @@ public class BankGenerationService {
         finishedAt = clock.instant();
         jobThread = null;
         Thread.interrupted(); // leave the pool thread clean
-        log.info("The question bank generator ended: {} ({}), {} batches, {} multiple-choice and {} coding questions saved",
-                end.state(), end.reason(), batches, mcSaved, codingSaved);
+        log.info("The question bank generator ended: {} ({}), {} batches, {} multiple-choice questions saved",
+                end.state(), end.reason(), batches, mcSaved);
     }
 
     // ---- status ------------------------------------------------------------------------------------------------
@@ -531,11 +518,11 @@ public class BankGenerationService {
         return new BankGenerationStatus(state, active ? phase : null, active ? null : stopReason,
                 active ? null : message,
                 new BankGenerationStatus.Options(options.levels().stream().map(Seniority::value).toList(),
-                        options.targetMcPerLevel(), options.targetCodingPerLevel()),
+                        options.targetMcPerLevel()),
                 startedAt.toEpochMilli(), finishedAt == null ? null : finishedAt.toEpochMilli(), now,
                 current == null ? null : new BankGenerationStatus.Current(current.level().value(),
                         current.level().label(), current.kind().name()),
-                new BankGenerationStatus.Run(batches, failedBatches, mcSaved, codingSaved, mcRejected, codingRejected,
+                new BankGenerationStatus.Run(batches, failedBatches, mcSaved, mcRejected,
                         duplicates, consecutiveFailures),
                 lastErrorMessage == null ? null
                         : new BankGenerationStatus.LastError(lastErrorMessage, lastErrorAt.toEpochMilli()),

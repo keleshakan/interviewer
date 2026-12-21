@@ -1,5 +1,5 @@
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
-// The two coding answers are graded in the background; poll for the result.
+// The code review and design answers are graded in the background; poll for the result.
 const GRADING_POLL_INTERVAL_MS = 5000;
 const GRADING_POLL_TIMEOUT_MS = 15 * 60 * 1000;
 // The countdown turns amber, then red, when this little time is left in a section.
@@ -15,11 +15,14 @@ const CHECK_IN_INTERVAL_MS = 5 * 60 * 1000;
 const LEAVE_DETECTION_ENABLED = false;
 // The first leave gets a warning; leaving this many times submits and finishes the assessment (as on the server).
 const MAX_LEAVES = 2;
-const SECTION_NAMES = { mc: 'multiple-choice questions', coding: 'first coding question', coding2: 'second coding question' };
+const SECTION_NAMES = { mc: 'multiple-choice questions', review: 'code review', design: 'design question' };
 // Keys of the server's SectionSeconds record.
-const TIME_KEYS = { mc: 'multipleChoice', coding: 'coding', coding2: 'secondCoding' };
-// The coding sections, in order; their answers are codingAnswers[0] and [1].
-const CODING_SECTIONS = ['coding', 'coding2'];
+const TIME_KEYS = { mc: 'multipleChoice', review: 'codeReview', design: 'design' };
+// The longest answer the textareas take (the grader reads up to this many characters).
+const MAX_ANSWER_CHARS = 12000;
+// An answer shorter than this is probably unfinished; the confirmation before moving on says so.
+const SHORT_ANSWER_CHARS = 150;
+const VERDICT_TEXT = { COVERED: 'Found', PARTIAL: 'Partly', MISSED: 'Missed' };
 // Keyboard shortcuts for the multiple-choice options: a-d or 1-4.
 const OPTION_KEYS = ['abcd', '1234'];
 // Input types that take typed text; shortcuts are off while one of them has the focus.
@@ -39,8 +42,38 @@ function isTextTarget(el) {
     return tag === 'INPUT' && !NON_TEXT_INPUT_TYPES.includes((el.type || '').toLowerCase());
 }
 
+/**
+ * What the grading found for each planted issue of the code review or each rubric point of the design question.
+ * Shown once the answer is graded; before that the list is secret.
+ */
+const GradingItems = {
+    props: { title: String, items: Array },
+    template: `
+        <div class="grading-items">
+            <h4>{{ title }}</h4>
+            <ul>
+                <li v-for="(item, i) in items" :key="i" class="grading-item" :class="'verdict-' + item.verdict.toLowerCase()">
+                    <div class="grading-item-head">
+                        <span class="verdict-chip">{{ verdictText(item.verdict) }}</span>
+                        <span v-if="item.label" class="grading-label">{{ item.label }}</span>
+                        <span v-if="item.weight > 1" class="grading-weight">weight {{ item.weight }}</span>
+                    </div>
+                    <p>{{ item.text }}</p>
+                    <p v-if="item.expected" class="grading-expected"><strong>Fix:</strong> {{ item.expected }}</p>
+                    <p v-if="item.note" class="grading-note">{{ item.note }}</p>
+                </li>
+            </ul>
+        </div>
+    `,
+    methods: {
+        verdictText(verdict) {
+            return VERDICT_TEXT[verdict] || verdict;
+        }
+    }
+};
+
 const AssessmentComponent = {
-    components: { AppNavbar, CodeEditor, SolutionPanel },
+    components: { AppNavbar, GradingItems },
     template: `
         <div class="main-app">
             <app-navbar></app-navbar>
@@ -57,7 +90,7 @@ const AssessmentComponent = {
                                   :title="'You left the assessment ' + leftCount + (leftCount === 1 ? ' time' : ' times')">
                                 ⚠ Left {{ leftCount }}×
                             </span>
-                            <span v-if="timed" class="timer" :class="timerClass" role="timer"
+                            <span v-if="timed && hasClock" class="timer" :class="timerClass" role="timer"
                                   :aria-label="'Time left for the ' + sectionName + ': ' + timerText">
                                 ⏱ {{ timerText }}
                             </span>
@@ -72,19 +105,20 @@ const AssessmentComponent = {
 
                     <div v-if="loading && ready" class="info-section loading-box ready-box">
                         <h3>Your assessment is ready</h3>
-                        <p>10 multiple-choice and 2 coding questions are prepared. The clock starts when you press the button.</p>
+                        <p>10 multiple-choice questions, a code review and an architecture design question are prepared.<span v-if="!untimed"> The clock starts when you press the button.</span></p>
                         <p v-if="genStatus && genStatus.source === 'BANK'" class="generation-meta">Prepared from the question bank.</p>
                         <p v-else-if="genStatus && genStatus.source === 'MIXED'" class="generation-meta">Partly prepared from the question bank.</p>
-                        <div v-if="levelMinutes">
+                        <p v-if="untimed"><strong>No time limits:</strong> they are turned off in Settings. The time you take is still recorded.</p>
+                        <div v-else-if="levelMinutes">
                             <p><strong>Time limits:</strong> {{ levelMinutes.total }} minutes in total.</p>
                             <ul class="rules-list">
                                 <li>Multiple-choice questions: {{ levelMinutes.mc }} minutes</li>
-                                <li>First coding question: {{ levelMinutes.coding }} minutes</li>
-                                <li>Second coding question: {{ levelMinutes.coding }} minutes</li>
+                                <li>Code review: {{ levelMinutes.review }} minutes</li>
+                                <li>Design question: {{ levelMinutes.design }} minutes</li>
                             </ul>
                         </div>
                         <ul class="rules-list">
-                            <li>The clock keeps running once a part has started. Time is not given back.</li>
+                            <li v-if="!untimed">The clock keeps running once a part has started. Time is not given back.</li>
                             <li v-if="leaveDetectionEnabled">Stay on this tab: the first time you leave you get a warning, the second time the assessment ends.</li>
                             <li>Work on your own. Don't use other websites, AI assistants or an IDE.</li>
                             <li>Don't reload or close the page. Your answers would be lost.</li>
@@ -106,9 +140,9 @@ const AssessmentComponent = {
                             <p class="generation-meta">Elapsed {{ genElapsed }}<span v-if="genStatus.typicalSeconds"> · usually about {{ genTypical }}</span></p>
                             <p v-if="genStatus.modelBusy" class="generation-meta">Another request is being processed first; this may take a little longer.</p>
                         </div>
-                        <p>The AI is writing 10 multiple-choice and 2 coding questions. This usually takes a minute or two.</p>
-                        <p v-if="levelMinutes">Once it's ready you'll have {{ levelMinutes.total }} minutes: {{ levelMinutes.mc }} for the multiple-choice
-                            questions and {{ levelMinutes.coding }} for each coding question.
+                        <p>The AI is writing 10 multiple-choice questions, a code review and a design question. This usually takes a minute or two.</p>
+                        <p v-if="levelMinutes && !untimed">Once it's ready you'll have {{ levelMinutes.total }} minutes: {{ levelMinutes.mc }} for the multiple-choice
+                            questions, {{ levelMinutes.review }} for the code review and {{ levelMinutes.design }} for the design question.
                             The clock starts when you press Start.</p>
                         <button class="btn btn-secondary" :disabled="cancelling" @click="cancelGeneration">Cancel</button>
                     </div>
@@ -178,7 +212,7 @@ const AssessmentComponent = {
                             </div>
 
                             <div v-if="confirmingAdvance" class="submit-confirm">
-                                <p class="confirm-title">Move on to the coding questions?</p>
+                                <p class="confirm-title">Move on to the code review?</p>
                                 <p>You can't come back to the multiple-choice questions. Their unused time doesn't carry over.</p>
                                 <div v-if="advanceError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ advanceError }}</div>
                                 <div class="page-footer">
@@ -200,48 +234,38 @@ const AssessmentComponent = {
                                 </span>
                                 <button type="button" class="btn btn-primary btn-inline"
                                         :disabled="!result && !isAnswered(mcIndex)" @click="nextFromQuestion">
-                                    {{ mcIndex < questions.length - 1 ? 'Next →' : 'Continue to Coding →' }}
+                                    {{ mcIndex < questions.length - 1 ? 'Next →' : 'Continue to Code Review →' }}
                                 </button>
                             </div>
                         </section>
 
-                        <section v-if="codingIndex !== null" :key="section" class="info-section">
+                        <section v-if="section === 'review'" class="info-section">
                             <div class="question-header">
-                                <span class="question-count">Coding question {{ codingIndex + 1 }} of {{ codingQuestions.length }}</span>
+                                <span class="question-count">Code review</span>
                             </div>
-                            <div class="coding-layout">
-                                <div class="problem-panel">
-                                    <div class="problem-title">
-                                        <h3>{{ codingProblem.title }}</h3>
-                                        <span v-if="codingProblem.difficulty" class="difficulty-chip"
-                                              :class="'difficulty-' + codingProblem.difficulty.toLowerCase()">{{ codingProblem.difficulty }}</span>
-                                    </div>
-                                    <p class="prewrap">{{ codingProblem.description }}</p>
-                                    <div v-for="(example, ei) in codingProblem.examples" :key="ei" class="example-block">
-                                        <p class="label">Example {{ ei + 1 }}</p>
-                                        <pre class="example-line"><span class="example-key">Input:</span> {{ example.input }}</pre>
-                                        <pre class="example-line"><span class="example-key">Output:</span> {{ example.output }}</pre>
-                                    </div>
-                                    <p class="label">Constraints</p>
-                                    <p class="prewrap constraints">{{ codingProblem.constraints }}</p>
-                                </div>
-                                <div class="editor-panel">
-                                    <label class="label" :for="'code-' + codingIndex">Your solution (Java)</label>
-                                    <p v-if="!result" id="editor-hint" class="editor-hint">
-                                        Implement the method in <code>class Solution</code>. Don't add a main method or
-                                        read input<span v-if="codingProblem.hasTests">: your class is run against hidden tests</span>.
-                                        Tab indents and Shift+Tab outdents; press Esc, then Tab, to leave the editor.
-                                    </p>
-                                    <code-editor :id="'code-' + codingIndex" :describedby="result ? null : 'editor-hint'"
-                                                 v-model="codingAnswers[codingIndex]" :readonly="!!result"></code-editor>
-                                </div>
-                            </div>
+                            <h3 class="open-title">{{ codeReview.title }}</h3>
+                            <p class="prewrap scenario">{{ codeReview.context }}</p>
+                            <pre class="code-snippet code-numbered" aria-label="Code to review, with line numbers"><code><span v-for="(line, li) in reviewLines" :key="li" class="code-line"><span class="line-no" aria-hidden="true">{{ li + 1 }}</span>{{ line || ' ' }}</span></code></pre>
+
+                            <label class="label" for="review-answer">Your review</label>
+                            <p v-if="!result" id="review-hint" class="editor-hint">
+                                List the problems you find. For each one say where it is (method or line), why it is a
+                                problem and how you would fix it. Bugs, security, performance, concurrency and design
+                                problems all count. Plain text.
+                            </p>
+                            <textarea id="review-answer" class="answer-textarea" v-model="reviewAnswer" rows="14"
+                                      :readonly="!!result" :maxlength="maxAnswerChars"
+                                      :aria-describedby="result ? null : 'review-hint review-count'"></textarea>
+                            <p v-if="!result" id="review-count" class="answer-count">{{ reviewAnswer.length }} / {{ maxAnswerChars }} characters</p>
+                            <grading-items v-if="result && partItems('review').length" title="The planted issues"
+                                           :items="partItems('review')"></grading-items>
+                            <p v-else-if="result" class="evaluation-note">{{ hiddenUntilGraded('review') }}</p>
 
                             <div v-if="confirmingAdvance" class="submit-confirm">
-                                <p class="confirm-title">Move on to the second coding question?</p>
-                                <p>You can't come back to the first coding question. Its unused time doesn't carry over.</p>
-                                <ul v-if="!codingEdited(0)" class="confirm-warnings">
-                                    <li>You haven't changed the starter code.</li>
+                                <p class="confirm-title">Move on to the design question?</p>
+                                <p>You can't come back to the code review. Its unused time doesn't carry over.</p>
+                                <ul v-if="shortAnswerWarning(reviewAnswer, 'review')" class="confirm-warnings">
+                                    <li>{{ shortAnswerWarning(reviewAnswer, 'review') }}</li>
                                 </ul>
                                 <div v-if="advanceError" class="alert alert-error"><span class="alert-icon">⚠️</span>{{ advanceError }}</div>
                                 <div class="page-footer">
@@ -252,7 +276,41 @@ const AssessmentComponent = {
                                 </div>
                             </div>
 
-                            <div v-else-if="confirmingSubmit" class="submit-confirm">
+                            <div v-else class="page-footer">
+                                <button v-if="result" type="button" class="btn btn-secondary"
+                                        @click="openQuestion(questions.length - 1)">← Back to Questions</button>
+                                <span v-else></span>
+                                <button type="button" class="btn btn-primary btn-inline"
+                                        @click="result ? openSection('design') : confirmingAdvance = true">Continue to Design →</button>
+                            </div>
+                        </section>
+
+                        <section v-if="section === 'design'" class="info-section">
+                            <div class="question-header">
+                                <span class="question-count">Architecture design</span>
+                            </div>
+                            <h3 class="open-title">{{ design.title }}</h3>
+                            <p class="prewrap scenario">{{ design.scenario }}</p>
+                            <p class="label">Requirements</p>
+                            <ul class="requirements-list">
+                                <li v-for="(requirement, ri) in design.requirements" :key="ri">{{ requirement }}</li>
+                            </ul>
+
+                            <label class="label" for="design-answer">Your design</label>
+                            <p v-if="!result" id="design-hint" class="editor-hint">
+                                Describe the main components and how they talk to each other, the data model and
+                                storage, and how the design meets each requirement. Name the trade-offs you make and
+                                why. Plain text; headings and lists are fine.
+                            </p>
+                            <textarea id="design-answer" class="answer-textarea" v-model="designAnswer" rows="16"
+                                      :readonly="!!result" :maxlength="maxAnswerChars"
+                                      :aria-describedby="result ? null : 'design-hint design-count'"></textarea>
+                            <p v-if="!result" id="design-count" class="answer-count">{{ designAnswer.length }} / {{ maxAnswerChars }} characters</p>
+                            <grading-items v-if="result && partItems('design').length" title="What a strong answer covers"
+                                           :items="partItems('design')"></grading-items>
+                            <p v-else-if="result" class="evaluation-note">{{ hiddenUntilGraded('design') }}</p>
+
+                            <div v-if="confirmingSubmit" class="submit-confirm">
                                 <p class="confirm-title">Submit your assessment?</p>
                                 <p>You won't be able to change your answers afterwards.</p>
                                 <ul v-if="submitWarnings.length" class="confirm-warnings">
@@ -268,16 +326,8 @@ const AssessmentComponent = {
                                 </div>
                             </div>
 
-                            <div v-else-if="codingIndex === 0" class="page-footer">
-                                <button v-if="result" type="button" class="btn btn-secondary"
-                                        @click="openQuestion(questions.length - 1)">← Back to Questions</button>
-                                <span v-else></span>
-                                <button type="button" class="btn btn-primary btn-inline"
-                                        @click="result ? openSection('coding2') : confirmingAdvance = true">Continue to Coding 2 →</button>
-                            </div>
-
                             <div v-else class="page-footer">
-                                <button v-if="result" type="button" class="btn btn-secondary" @click="openSection('coding')">← Back to Coding 1</button>
+                                <button v-if="result" type="button" class="btn btn-secondary" @click="openSection('review')">← Back to Code Review</button>
                                 <span v-else></span>
                                 <button v-if="result" type="button" class="btn btn-primary btn-inline"
                                         @click="openSection('result')">View Result →</button>
@@ -328,17 +378,14 @@ const AssessmentComponent = {
                                         This part could not be graded automatically.
                                     </p>
                                     <template v-else>
-                                        <p v-if="part.data.testsTotal" class="evaluation-meta">
-                                            Tests passed: {{ part.data.testsPassed }} / {{ part.data.testsTotal }}
-                                        </p>
-                                        <p v-if="part.data.qualityScore != null" class="evaluation-meta">
-                                            Code quality: {{ part.data.qualityScore }} / 10
+                                        <p v-if="part.data.items && part.data.items.length" class="evaluation-meta">
+                                            {{ coverageText(part) }}
                                         </p>
                                         <p v-if="part.data.feedback" class="evaluation-feedback">{{ part.data.feedback }}</p>
                                     </template>
-                                    <button v-if="part.state === 'done' || part.state === 'failed'" type="button"
+                                    <button v-if="part.state === 'done'" type="button"
                                             class="btn btn-secondary btn-sm evaluation-solution-btn"
-                                            @click="solutionPanel = { key: part.key }">View solution</button>
+                                            @click="openSection(part.key)">See what was expected</button>
                                 </div>
                             </div>
 
@@ -351,10 +398,6 @@ const AssessmentComponent = {
                             </div>
                         </section>
                     </template>
-
-                    <solution-panel v-if="solutionPanel && result" :result-id="result.resultId"
-                                    :initial-key="solutionPanel.key" :cached="solutions"
-                                    @loaded="solutions = $event" @close="solutionPanel = null"></solution-panel>
 
                     <div v-if="awayWarning" class="focus-warning-backdrop">
                         <div class="focus-warning" role="alertdialog" aria-modal="true"
@@ -382,8 +425,9 @@ const AssessmentComponent = {
             section: 'mc',
             mcIndex: 0,
             mcAnswers: [],
-            // One answer per coding question.
-            codingAnswers: [],
+            maxAnswerChars: MAX_ANSWER_CHARS,
+            reviewAnswer: '',
+            designAnswer: '',
             confirmingSubmit: false,
             submitting: false,
             submitError: '',
@@ -416,15 +460,14 @@ const AssessmentComponent = {
             checkInError: '',
             // Every level's limits, for the text shown while generating (see loadTimeLimits).
             timeLimits: null,
+            // The user turned time limits off in Settings (the server decides when the assessment starts).
+            untimed: false,
             // Leaving the page during a timed section (another tab, window or application): see onFocusLost.
             leftCount: 0,
             away: false,
             awayStartedAt: 0,
             // { duration } while the "you left" warning is shown.
             awayWarning: null,
-            // The open solution panel ({ key }) and the list the server gave for this result.
-            solutionPanel: null,
-            solutions: null,
             // True while the page itself shows a browser dialog, which also takes the focus away.
             ownDialogOpen: false,
             // Focus reports to the server, sent one after another so "back" never overtakes "left".
@@ -465,11 +508,15 @@ const AssessmentComponent = {
         levelMinutes() {
             return limitMinutes(this.timeLimits, this.level.value);
         },
+        /** The section has a deadline; without time limits the server sends none. */
+        hasClock() {
+            return !!this.timing && this.timing.deadline != null;
+        },
         timed() {
             return this.inProgress && !!this.timing;
         },
         remainingMs() {
-            return this.timing ? Math.max(0, this.timing.deadline - (this.now + this.clockOffset)) : 0;
+            return this.hasClock ? Math.max(0, this.timing.deadline - (this.now + this.clockOffset)) : Infinity;
         },
         timerText() {
             return formatSeconds(Math.ceil(this.remainingMs / 1000));
@@ -502,25 +549,23 @@ const AssessmentComponent = {
             const index = this.mcAnswers.indexOf(null);
             return index === -1 ? this.questions.length - 1 : index;
         },
-        /** 0 or 1 while a coding section is open, otherwise null. */
-        codingIndex() {
-            const index = CODING_SECTIONS.indexOf(this.section);
-            return index === -1 ? null : index;
+        codeReview() {
+            return this.assessment.codeReview;
         },
-        codingQuestions() {
-            return this.assessment.codingQuestions;
+        reviewLines() {
+            return (this.codeReview.code || '').split('\n');
         },
-        codingProblem() {
-            return this.codingQuestions[this.codingIndex];
+        design() {
+            return this.assessment.design;
         },
-        /** The total out of 100 from the server; null while a coding answer is graded or if one could not be. */
+        /** The total out of 100 from the server; null while an answer is graded or if one could not be. */
         totalPoints() {
             return this.evaluation && this.evaluation.totalPoints != null ? this.evaluation.totalPoints : null;
         },
-        anyCodingFailed() {
+        anyGradingFailed() {
             return this.evaluationParts.some(part => part.state === 'failed');
         },
-        /** The total once known; until then the multiple-choice points plus the coding answers graded so far. */
+        /** The total once known; until then the multiple-choice points plus the answers graded so far. */
         shownPoints() {
             if (this.totalPoints != null) return this.totalPoints;
             return this.evaluationParts.filter(part => part.state === 'done')
@@ -528,10 +573,10 @@ const AssessmentComponent = {
         },
         pointsNote() {
             if (this.totalPoints != null) return 'points in total';
-            if (this.anyCodingFailed) {
-                return 'points so far. A coding answer could not be graded, so there is no total.';
+            if (this.anyGradingFailed) {
+                return 'points so far. An answer could not be graded, so there is no total.';
             }
-            return `points so far. The coding answers (up to ${this.result.points.codingMax} points each) are still being graded.`;
+            return `points so far. The code review and design answers (up to ${this.result.points.answerMax} points each) are still being graded.`;
         },
         pointsPerQuestion() {
             return this.result.totalCount ? this.result.points.multipleChoiceMax / this.result.totalCount : 0;
@@ -544,11 +589,11 @@ const AssessmentComponent = {
         },
         evaluationParts() {
             return [
-                { key: 'coding', label: 'Coding 1' },
-                { key: 'coding2', label: 'Coding 2' }
-            ].map((part, i) => {
+                { key: 'review', label: 'Code Review' },
+                { key: 'design', label: 'Design' }
+            ].map(part => {
                 // undefined: not loaded yet; null: the server has no grading for this part.
-                const data = this.evaluation ? (this.evaluation.coding[i] || null) : undefined;
+                const data = this.evaluation ? (this.evaluation.parts.find(p => p.key === part.key) || null) : undefined;
                 let state;
                 if (data === null || (data && data.status === 'FAILED')) {
                     state = 'failed';
@@ -567,28 +612,29 @@ const AssessmentComponent = {
             const review = !!this.result;
             // While the assessment runs, only the current section can be opened: finished ones are locked.
             const open = key => review || (this.timing && this.timing.section === key);
-            const limit = key => this.timing ? ' · ' + Math.round(this.timing.limits[TIME_KEYS[key]] / 60) + ' min' : '';
+            const limit = key => this.hasClock ? ' · ' + Math.round(this.timing.limits[TIME_KEYS[key]] / 60) + ' min' : '';
             const steps = [
                 {
                     key: 'mc', label: 'Multiple Choice', enabled: open('mc'), done: this.allAnswered,
                     meta: review ? `${this.result.points.multipleChoice}/${this.result.points.multipleChoiceMax} points`
                         : `${this.answeredCount}/${this.questions.length} answered` + limit('mc')
                 },
-                ...this.evaluationParts.map((part, i) => ({
-                    key: part.key, label: part.label, enabled: open(part.key), done: this.codingEdited(i),
+                ...this.evaluationParts.map(part => ({
+                    key: part.key, label: part.label, enabled: open(part.key), done: this.answered(part.key),
                     meta: review ? this.gradeMeta(part)
-                        : (this.codingEdited(i) ? 'Answered' : 'Not answered') + limit(part.key)
+                        : (this.answered(part.key) ? 'Answered' : 'Not answered') + limit(part.key)
                 }))
             ];
             if (review) {
                 const total = this.totalPoints != null ? `${this.totalPoints}/${this.result.points.max} points`
-                    : this.anyCodingFailed ? 'No total' : 'Grading…';
+                    : this.anyGradingFailed ? 'No total' : 'Grading…';
                 steps.push({ key: 'result', label: 'Result', enabled: true, done: false, meta: total });
             }
             return steps;
         },
         submitWarnings() {
-            return this.codingEdited(1) ? [] : ["You haven't changed the starter code of the second coding question."];
+            const warning = this.shortAnswerWarning(this.designAnswer, 'design');
+            return warning ? [warning] : [];
         }
     },
     methods: {
@@ -603,8 +649,8 @@ const AssessmentComponent = {
             this.timeUpNote = '';
             this.checkInError = '';
             this.evaluation = null;
-            this.solutionPanel = null;
-            this.solutions = null;
+            this.reviewAnswer = '';
+            this.designAnswer = '';
             this.section = 'mc';
             this.mcIndex = 0;
             this.confirmingSubmit = false;
@@ -702,7 +748,8 @@ const AssessmentComponent = {
                 this.loading = false;
                 this.assessment = data;
                 this.mcAnswers = data.multipleChoiceQuestions.map(() => null);
-                this.codingAnswers = data.codingQuestions.map(q => q.starterCode || '');
+                this.reviewAnswer = '';
+                this.designAnswer = '';
                 this.applyTiming(data.timing);
             } catch (e) {
                 console.error('Assessment start error:', e);
@@ -744,14 +791,14 @@ const AssessmentComponent = {
             this.submitError = '';
             if (auto !== true) this.timeUpNote = '';
             try {
-                // The multiple-choice and first coding answers were saved when their sections ended.
+                // The multiple-choice answers and the review were saved when their sections ended.
                 const response = await fetch('/api/assessment/submit', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'include',
                     body: JSON.stringify({
                         assessmentId: this.assessment.id,
-                        codingAnswer: this.codingAnswers[1]
+                        designAnswer: this.designAnswer
                     })
                 });
                 if (this.handleUnauthorized(response)) return;
@@ -765,7 +812,7 @@ const AssessmentComponent = {
                 }
                 this.stopTicking();
                 if (data.late) {
-                    this.timeUpNote = 'Time ran out before your second coding answer reached the server, so it was not counted.';
+                    this.timeUpNote = 'Time ran out before your design answer reached the server, so it was not counted.';
                 }
                 this.result = data;
                 this.openSection('result');
@@ -780,8 +827,8 @@ const AssessmentComponent = {
             }
         },
         /**
-         * Ends the current section (multiple choice or the first coding question) and opens the next one; it can't
-         * be reopened.
+         * Ends the current section (multiple choice or the code review) and opens the next one; it can't be
+         * reopened.
          * @param auto true when the time ran out (a click passes an event instead)
          */
         async advanceSection(auto) {
@@ -799,7 +846,7 @@ const AssessmentComponent = {
                         assessmentId: this.assessment.id,
                         section: current,
                         multipleChoiceAnswers: current === 'mc' ? this.mcAnswers : null,
-                        codingAnswer: current === 'coding' ? this.codingAnswers[0] : null
+                        reviewAnswer: current === 'review' ? this.reviewAnswer : null
                     })
                 });
                 if (this.handleUnauthorized(response)) return;
@@ -873,11 +920,14 @@ const AssessmentComponent = {
         tick() {
             this.now = Date.now();
             if (!this.timed || this.advancing || this.submitting) return;
-            if (this.remainingMs === 0) {
-                this.timeUp();
-                return;
+            // Without time limits nothing ends by itself, but the check-ins still keep the session alive.
+            if (this.hasClock) {
+                if (this.remainingMs === 0) {
+                    this.timeUp();
+                    return;
+                }
+                this.announceTimeLeft();
             }
-            this.announceTimeLeft();
             if (this.now - this.lastCheckInAt >= CHECK_IN_INTERVAL_MS) {
                 this.checkIn();
             }
@@ -905,10 +955,10 @@ const AssessmentComponent = {
         },
         timeUp() {
             const current = this.timing.section;
-            this.timeUpNote = current === 'coding2'
+            this.timeUpNote = current === 'design'
                 ? "Time's up: your assessment was submitted."
                 : `Time's up for the ${SECTION_NAMES[current]}: your answers were saved.`;
-            if (current === 'coding2') {
+            if (current === 'design') {
                 this.submit(true);
             } else {
                 this.advanceSection(true);
@@ -980,8 +1030,8 @@ const AssessmentComponent = {
                         assessmentId: this.assessment.id,
                         section: current,
                         multipleChoiceAnswers: current === 'mc' ? this.mcAnswers : null,
-                        codingAnswer: current === 'coding' ? this.codingAnswers[0]
-                            : current === 'coding2' ? this.codingAnswers[1] : null
+                        reviewAnswer: current === 'review' ? this.reviewAnswer : null,
+                        designAnswer: current === 'design' ? this.designAnswer : null
                     })
                 });
                 if (this.handleUnauthorized(response)) return;
@@ -1021,8 +1071,10 @@ const AssessmentComponent = {
         timeUsedText(key) {
             if (!this.result || !this.result.timeUsed) return '';
             const used = this.result.timeUsed[TIME_KEYS[key]];
-            const limit = this.result.limits[TIME_KEYS[key]];
-            return used == null ? '' : `${formatSeconds(used)} of ${formatSeconds(limit)}`;
+            if (used == null) return '';
+            // An assessment without time limits has no limits to compare with.
+            const limit = this.result.limits ? this.result.limits[TIME_KEYS[key]] : null;
+            return limit == null ? formatSeconds(used) : `${formatSeconds(used)} of ${formatSeconds(limit)}`;
         },
         startPolling() {
             this.stopPolling();
@@ -1070,10 +1122,36 @@ const AssessmentComponent = {
             if (part.state === 'failed') return 'not graded';
             return 'grading…';
         },
-        /** Whether the answer to coding question {@code index} differs from its starter code. */
-        codingEdited(index) {
-            const answer = this.codingAnswers[index] || '';
-            return answer.trim() !== (this.codingQuestions[index].starterCode || '').trim();
+        /** Whether the code review ({@code key} "review") or the design answer ("design") has any text. */
+        answered(key) {
+            return (key === 'review' ? this.reviewAnswer : this.designAnswer).trim().length > 0;
+        },
+        /** A warning for the confirmation when the answer is empty or very short; '' when it is not. */
+        shortAnswerWarning(answer, key) {
+            const length = answer.trim().length;
+            const what = key === 'review' ? 'review' : 'design';
+            if (length === 0) return `You haven't written a ${what} yet.`;
+            if (length < SHORT_ANSWER_CHARS) return `Your ${what} is very short (${length} characters).`;
+            return '';
+        },
+        /** The graded items of an answer; empty until it is graded. */
+        partItems(key) {
+            const part = this.evaluationParts.find(p => p.key === key);
+            return part && part.data && part.data.items ? part.data.items : [];
+        },
+        hiddenUntilGraded(key) {
+            const part = this.evaluationParts.find(p => p.key === key);
+            const what = key === 'review' ? 'The planted issues' : 'What a strong answer covers';
+            if (part && part.state === 'failed') return 'This answer could not be graded.';
+            return what + ' will be shown here once your answer is graded.';
+        },
+        /** "3 of 5 issues found, 1 partly" or the same for rubric points. */
+        coverageText(part) {
+            const items = part.data.items;
+            const found = items.filter(i => i.verdict === 'COVERED').length;
+            const partly = items.filter(i => i.verdict === 'PARTIAL').length;
+            const noun = part.key === 'review' ? 'issues found' : 'points covered';
+            return `${found} of ${items.length} ${noun}` + (partly ? `, ${partly} partly` : '');
         },
         handleUnauthorized(response) {
             if (response.status !== 401) return false;
@@ -1097,7 +1175,7 @@ const AssessmentComponent = {
             if (this.mcIndex < this.questions.length - 1) {
                 this.openQuestion(this.mcIndex + 1);
             } else if (this.result) {
-                this.openSection('coding');
+                this.openSection('review');
             } else {
                 this.confirmingAdvance = true;
             }
@@ -1142,7 +1220,7 @@ const AssessmentComponent = {
          */
         onShortcut(event) {
             if (!this.assessment || this.section !== 'mc') return;
-            if (this.solutionPanel || this.awayWarning || this.confirmingAdvance || this.advancing || this.endingForLeaving) return;
+            if (this.awayWarning || this.confirmingAdvance || this.advancing || this.endingForLeaving) return;
             if (!event.key || event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return;
             const target = event.target;
             if (isTextTarget(target)) return;
@@ -1186,6 +1264,7 @@ const AssessmentComponent = {
         }
         this.loadAssessment();
         loadTimeLimits().then(limits => { this.timeLimits = limits; });
+        loadUserSettings().then(settings => { this.untimed = !!settings && settings.timedAssessments === false; });
     },
     mounted() {
         window.addEventListener('beforeunload', this.warnBeforeUnload);

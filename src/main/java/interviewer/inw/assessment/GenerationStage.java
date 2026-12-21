@@ -6,8 +6,7 @@ public enum GenerationStage {
     CHECKING_QUESTIONS("Checking the questions"),
     REVIEWING("Reviewing the questions"),
     REWRITING("Rewriting flagged questions"),
-    WRITING_CODING("Writing the coding questions"),
-    TESTING_CODING("Testing the coding questions");
+    WRITING_OPEN_QUESTIONS("Writing the code review and design questions");
 
     private final String label;
 

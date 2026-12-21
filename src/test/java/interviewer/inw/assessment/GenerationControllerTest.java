@@ -46,7 +46,7 @@ class GenerationControllerTest {
     @Test
     void aJobBuiltFromTheBankIsAcceptedAlreadyDoneWithSourceBank() {
         GenerationJob job = new GenerationJob("job-b", Seniority.SENIOR, GenerationJob.Source.GENERATED, "alice", NOW);
-        job.completed(new GeneratedAssessment(List.of(), List.of()), List.of(new QuestionRef("MC", 7)),
+        job.completed(new GeneratedAssessment(List.of(), null, null), List.of(new QuestionRef("MC", 7)),
                 GenerationJob.Source.BANK, NOW);
         GenerationStatus status = job.view(NOW, null, null, false);
         when(jobs.start(Seniority.SENIOR, "alice", null)).thenReturn(new Start(Outcome.CREATED, status));

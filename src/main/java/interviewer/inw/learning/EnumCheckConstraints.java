@@ -58,12 +58,35 @@ public class EnumCheckConstraints implements InitializingBean {
         for (EnumColumn column : COLUMNS) {
             try {
                 // Drop and add in one transaction, so a failure never leaves the column without its constraint.
-                transactionTemplate.executeWithoutResult(status -> statements(column).forEach(jdbcTemplate::execute));
+                transactionTemplate.executeWithoutResult(status -> {
+                    if (isNativeEnum(column)) {
+                        jdbcTemplate.execute(toVarchar(column));
+                    }
+                    statements(column).forEach(jdbcTemplate::execute);
+                });
             } catch (DataAccessException e) {
                 log.warn("Could not update the check constraint {}; inserting a new {} value may fail",
                         column.constraint(), column.type().getSimpleName(), e);
             }
         }
+    }
+
+    /**
+     * Whether the column has the database's own ENUM type. Hibernate creates enum columns that way on H2: the allowed
+     * values are then part of the column type, and a new value is rejected whatever the check constraint says.
+     * PostgreSQL never reports {@code ENUM} here (Hibernate uses VARCHAR with a check constraint there).
+     */
+    private boolean isNativeEnum(EnumColumn column) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE LOWER(TABLE_NAME) = ? AND LOWER(COLUMN_NAME) = ?"
+                        + " AND UPPER(DATA_TYPE) = 'ENUM'",
+                Integer.class, column.table(), column.column());
+        return count != null && count > 0;
+    }
+
+    /** Turns a native ENUM column into VARCHAR, as on PostgreSQL, so the check constraint decides the values. */
+    static String toVarchar(EnumColumn column) {
+        return "ALTER TABLE " + column.table() + " ALTER COLUMN " + column.column() + " SET DATA TYPE VARCHAR(255)";
     }
 
     /** The SQL that replaces the column's constraint with one that allows exactly the enum's current values. */

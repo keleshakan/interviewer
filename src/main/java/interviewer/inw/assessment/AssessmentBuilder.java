@@ -65,10 +65,12 @@ final class AssessmentBuilder {
                 bank.parts().contains(AssessmentPart.CODE) ? bank.code() : written.code();
         List<GeneratedAssessment.MultipleChoiceQuestion> concepts =
                 bank.parts().contains(AssessmentPart.CONCEPT) ? bank.concepts() : written.concepts();
-        List<GeneratedAssessment.CodingQuestion> coding =
-                bank.parts().contains(AssessmentPart.CODING) ? bank.coding() : written.coding();
+        GeneratedAssessment.CodeReviewQuestion codeReview =
+                bank.parts().contains(AssessmentPart.REVIEW) ? bank.codeReview() : written.codeReview();
+        GeneratedAssessment.DesignQuestion design =
+                bank.parts().contains(AssessmentPart.DESIGN) ? bank.design() : written.design();
         GeneratedAssessment assessment = new GeneratedAssessment(
-                List.copyOf(GeneratedAssessment.interleave(stories, code, concepts)), List.copyOf(coding));
+                List.copyOf(GeneratedAssessment.interleave(stories, code, concepts)), codeReview, design);
         return new Built(assessment, bank.refs(), GenerationJob.Source.MIXED);
     }
 
