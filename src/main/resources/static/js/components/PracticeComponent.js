@@ -9,7 +9,8 @@
 const PRACTICE_TOPICS = [
     'Java Language', 'Collections', 'Data Structures & Algorithms', 'Web & REST APIs', 'Exceptions',
     'Concurrency', 'JVM & Performance', 'Testing', 'Databases & SQL', 'Spring & Hibernate', 'System Design',
-    'Security', 'Messaging & Distributed Systems', 'Build & DevOps'
+    'Security', 'Messaging & Distributed Systems', 'Build & DevOps',
+    'AI-Assisted Development'
 ];
 const PRACTICE_COUNTS = [5, 10, 15, 20];
 const PRACTICE_DEFAULT_COUNT = 10;
@@ -141,7 +142,7 @@ const PracticeComponent = {
         };
     },
     computed: {
-        /** The 14 topics with how many questions the bank holds for the chosen level. */
+        /** The 15 topics with how many questions the bank holds for the chosen level. */
         topics() {
             const level = this.stats && (this.stats.levels || []).find(l => l.level === this.level);
             const counts = {};

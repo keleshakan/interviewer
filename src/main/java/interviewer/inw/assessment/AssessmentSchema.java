@@ -29,7 +29,8 @@ public final class AssessmentSchema {
     public static final List<String> TOPICS = List.of(
             "Java Language", "Collections", "Data Structures & Algorithms", "Web & REST APIs", "Exceptions",
             "Concurrency", "JVM & Performance", "Testing", "Databases & SQL", "Spring & Hibernate", "System Design",
-            "Security", "Messaging & Distributed Systems", "Build & DevOps");
+            "Security", "Messaging & Distributed Systems", "Build & DevOps",
+            "AI-Assisted Development");
 
     /**
      * The 10 multiple-choice questions: story questions, code questions (about a code snippet) and concept
@@ -140,7 +141,11 @@ public final class AssessmentSchema {
 
     /** What the planted issues of a code review question can be about. */
     static final List<String> ISSUE_CATEGORIES = List.of("BUG", "SECURITY", "PERFORMANCE", "CONCURRENCY",
-            "PERSISTENCE", "DESIGN");
+            "PERSISTENCE", "DESIGN", "API_MISUSE", "EDGE_CASE");
+
+    /** The limits of the two soft fields of the AI-code review question; Java checks them, not the model. */
+    static final int MAX_AI_PROMPT = 400;
+    static final int MAX_PROMPT_GAP = 200;
 
     /** The requirements of a design question and the points of its rubric. */
     static final int MIN_REQUIREMENTS = 3;
@@ -163,13 +168,18 @@ public final class AssessmentSchema {
                 "context", text("Two or three sentences addressed to the candidate: what the code does in its "
                         + "application and that a colleague asks for a review before it is merged. Never hint at an "
                         + "issue."),
+                "aiPrompt", text("The short, realistic and slightly under-specified request (one to three "
+                        + "sentences, at most 400 characters) that a developer gave an AI coding assistant, which "
+                        + "produced the code below. Name the stack. Never hint at an issue."),
                 "issues", array(object(props(
                         "category", oneOf(ISSUE_CATEGORIES, "What kind of issue this is"),
                         "location", shortText("The exact name of the method or field where the issue is, spelled "
                                 + "exactly as in the code, such as refund or retryCount"),
                         "description", text("What is wrong and what goes wrong because of it, in one or two "
                                 + "sentences"),
-                        "fix", text("How to fix it, in one or two sentences")
+                        "fix", text("How to fix it, in one or two sentences"),
+                        "promptGap", shortText("One sentence (at most 200 characters): what the developer's request "
+                                + "should have said to prevent this issue")
                 )), issues),
                 "code", string("The complete Java code with every issue above in it, with real line breaks and no "
                         + "markdown fences. No comment may point at an issue.", MIN_CODE_LENGTH, MAX_REVIEW_CODE)));

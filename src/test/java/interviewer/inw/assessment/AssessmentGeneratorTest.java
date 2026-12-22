@@ -63,6 +63,46 @@ class AssessmentGeneratorTest {
     }
 
     @Test
+    void theAiPromptAndThePromptGapsAreStoredAndTheNewCategoriesPass() {
+        CodeReviewQuestion question = AssessmentGenerator.toCodeReview(new LlmCodeReview("Spring Framework", "T", "C",
+                List.of(new LlmReviewIssue("API_MISUSE", "findByName", "d", "f", " Say the input is untrusted. "),
+                        new LlmReviewIssue("EDGE_CASE", "total", "d", "f", "x".repeat(500))),
+                REVIEW_CODE, " Write an order service with Spring JDBC. "));
+
+        assertThat(question.aiPrompt()).isEqualTo("Write an order service with Spring JDBC.");
+        assertThat(question.issues()).extracting(ReviewIssue::category).containsExactly("API_MISUSE", "EDGE_CASE");
+        assertThat(question.issues().get(0).promptGap()).isEqualTo("Say the input is untrusted.");
+        // Too long: cut, the question stays.
+        assertThat(question.issues().get(1).promptGap()).hasSize(AssessmentSchema.MAX_PROMPT_GAP);
+    }
+
+    @Test
+    void aReplyWithoutOrWithTooLongSoftFieldsStillMakesAQuestion() {
+        CodeReviewQuestion without = AssessmentGenerator.toCodeReview(new LlmCodeReview("Spring Framework", "T", "C",
+                List.of(new LlmReviewIssue("BUG", "findByName", "d", "f", " "),
+                        new LlmReviewIssue("BUG", "total", "d", "f", null)), REVIEW_CODE, null));
+        assertThat(without.aiPrompt()).isEmpty();
+        assertThat(without.issues()).extracting(ReviewIssue::promptGap).containsOnlyNulls();
+
+        CodeReviewQuestion longPrompt = AssessmentGenerator.toCodeReview(new LlmCodeReview("Spring Framework", "T",
+                "C", List.of(new LlmReviewIssue("BUG", "findByName", "d", "f"), new LlmReviewIssue("BUG", "total",
+                "d", "f")), REVIEW_CODE, "p".repeat(900)));
+        assertThat(longPrompt.aiPrompt()).hasSize(AssessmentSchema.MAX_AI_PROMPT);
+    }
+
+    @Test
+    void anOldStoredReviewWithoutTheNewFieldsStillLoadsAndKeepsWorking() {
+        String old = "{\"topic\":\"Spring\",\"title\":\"T\",\"context\":\"C\",\"code\":\"class A {}\","
+                + "\"issues\":[{\"category\":\"BUG\",\"location\":\"A\",\"description\":\"d\",\"fix\":\"f\"}]}";
+
+        CodeReviewQuestion loaded = JsonMapper.builder().build().readValue(old, CodeReviewQuestion.class);
+
+        assertThat(loaded.aiPrompt()).isNull();
+        assertThat(loaded.issues()).containsExactly(new ReviewIssue("BUG", "A", "d", "f"));
+        assertThat(loaded.issues().getFirst().promptGap()).isNull();
+    }
+
+    @Test
     void aCodeReviewWithTooFewFindableIssuesOrNoCodeIsRejected() {
         assertThatThrownBy(() -> AssessmentGenerator.toCodeReview(new LlmCodeReview("Spring Framework", "T", "C",
                 List.of(new LlmReviewIssue("BUG", "findByName", "d", "f"), new LlmReviewIssue("BUG", "nowhere", "d", "f")),
@@ -191,8 +231,8 @@ class AssessmentGeneratorTest {
         String review = json.writeValueAsString(AssessmentSchema.codeReview(4));
         String design = json.writeValueAsString(AssessmentSchema.design());
 
-        assertThat(review).contains("\"required\":[\"topic\",\"title\",\"context\",\"issues\",\"code\"]")
-                .contains("\"required\":[\"category\",\"location\",\"description\",\"fix\"]")
+        assertThat(review).contains("\"required\":[\"topic\",\"title\",\"context\",\"aiPrompt\",\"issues\",\"code\"]")
+                .contains("\"required\":[\"category\",\"location\",\"description\",\"fix\",\"promptGap\"]")
                 .contains("\"minItems\":4,\"maxItems\":4");
         assertThat(design).contains("\"required\":[\"topic\",\"title\",\"scenario\",\"requirements\",\"rubric\"]")
                 .contains("\"required\":[\"point\",\"weight\"]");

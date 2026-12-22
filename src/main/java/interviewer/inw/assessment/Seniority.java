@@ -18,8 +18,12 @@ public enum Seniority {
             """,
             """
             One small class or a short service method of 40-60 lines, for about %d minutes of reading. Plant 3
-            issues a junior developer should notice: a plain bug (off-by-one, a null not handled, == on Strings,
-            a resource not closed), poor naming or duplication, and one simple security or validation gap.
+            issues a junior developer can find by reading carefully, in the way an assistant's first draft goes
+            wrong: a plain bug or edge case (off-by-one, a null or empty input not handled, == on Strings, a
+            resource not closed, an exception swallowed), a misleading name or copy-pasted logic, and one simple
+            security or validation gap (SQL or a path built from user input, no input check). Each issue sits in
+            one method or line. Each promptGap is one concrete thing the developer could have asked for ("say the
+            input can be null or empty", "ask for parameterized queries"), not a restatement of the bug.
             """,
             """
             A small feature in one application, for about %d minutes: for example a REST endpoint with its data
@@ -40,9 +44,16 @@ public enum Seniority {
             """,
             """
             A Spring service with its controller or repository, 60-90 lines, for about %d minutes of reading.
-            Plant 4 issues: a logic bug, a transaction or persistence pitfall (N+1 queries, a missing @Transactional,
-            lazy loading outside a transaction), a security problem (SQL built from strings, missing authorization,
-            a secret in the code) and a design problem (a fat method, a wrong layer, a swallowed exception).
+            Plant 4 issues of the kind an assistant writes when the request does not state the constraints: a logic
+            or edge-case bug (off-by-one, an empty result, integer overflow, a time zone or encoding assumption,
+            a wrong equals or hashCode), a persistence pitfall (N+1 queries, @Transactional that does not apply
+            because of self-invocation, lazy loading outside a transaction), a security problem (SQL, HTTP or
+            string building from input, missing authorization, a secret in the code) and an API or design problem
+            (a real library call used with the wrong unit, order or assumption, a catch that is too broad or
+            swallows the exception, a name that says something the code does not do). At least one issue needs
+            two or three lines of the class together to see. Each promptGap names a requirement a better request
+            would have stated (a constraint, an input range, a security rule, who calls it concurrently), never
+            the bug itself.
             """,
             """
             A service of a medium-sized system, for about %d minutes: for example an order or booking service that
@@ -74,10 +85,17 @@ public enum Seniority {
             """,
             """
             Production-style code of 80-120 lines (a service with a scheduler, a cache, executors or a message
-            listener), for about %d minutes of reading. Plant 5 issues, most of them not visible from a single line:
-            a race condition or visibility problem, a resource or memory leak under load, a transaction or
-            consistency problem (a remote call inside a transaction, no idempotency on retries), a security problem
-            and an architecture problem (tight coupling, a blocking call on a request thread).
+            listener), for about %d minutes of reading. Plant 5 issues that survive a quick read of fluent, idiomatic
+            code, most of them not visible from a single line: a wrong concurrency assumption (a check-then-act
+            race, a non-thread-safe object such as SimpleDateFormat shared between threads, a visibility problem),
+            a resource or memory leak under load (an unbounded cache or queue, an unclosed stream or executor),
+            a transaction or consistency problem (a remote call inside a transaction, no idempotency on retries,
+            partial failure of a batch), a security problem (injection, a missing authorization check, a log line
+            with sensitive data) and an API or edge-case problem (a library method with a different contract than
+            it appears, overflow, time zone or encoding). Make at least two issues interact, so that fixing one
+            naively exposes or hides the other. Each promptGap is a requirement a stronger request would have
+            stated (expected load, concurrency, failure and retry behaviour, security rules), never a restatement
+            of the bug. Do not rely on a method that does not exist or a signature that would not compile.
             """,
             """
             A distributed system or a large part of one, for about %d minutes: for example a system taking a million

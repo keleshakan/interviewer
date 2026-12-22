@@ -23,15 +23,29 @@ class AssessmentViewNoLeakTest {
                         "Because.")),
                 new CodeReviewQuestion("Spring", "Order lookup", "Finds orders.", "class OrderService { }",
                         List.of(new ReviewIssue("SECURITY", "LOCATION_MARKER", "ISSUE_TEXT_MARKER",
-                                "FIX_TEXT_MARKER"))),
+                                "FIX_TEXT_MARKER", "PROMPT_GAP_MARKER")), "AI_PROMPT_MARKER"),
                 new DesignQuestion("Architecture", "URL shortener", "Design it.", List.of("Short links"),
                         List.of(new RubricItem("RUBRIC_TEXT_MARKER", 3))));
 
         String json = JsonMapper.builder().build()
                 .writeValueAsString(AssessmentView.from("id", Seniority.MID, assessment, null));
 
-        assertThat(json).contains("Order lookup", "URL shortener")
+        // The developer's request is context for the candidate; the gaps are an answer key.
+        assertThat(json).contains("Order lookup", "URL shortener", "AI_PROMPT_MARKER")
                 .doesNotContain("LOCATION_MARKER", "ISSUE_TEXT_MARKER", "FIX_TEXT_MARKER", "RUBRIC_TEXT_MARKER",
-                        "issues", "rubric", "fix", "weight", "verdict");
+                        "PROMPT_GAP_MARKER", "promptGap", "issues", "rubric", "fix", "weight", "verdict");
+    }
+
+    @Test
+    void aQuestionStoredWithoutAnAiPromptHasAnEmptyOneInTheView() {
+        GeneratedAssessment assessment = new GeneratedAssessment(
+                List.of(new MultipleChoiceQuestion("Topic", null, null, "Question", List.of("A", "B", "C", "D"), 1,
+                        "Because.")),
+                new CodeReviewQuestion("Spring", "Order lookup", "Finds orders.", "class OrderService { }",
+                        List.of(new ReviewIssue("BUG", "find", "d", "f"))),
+                new DesignQuestion("Architecture", "URL shortener", "Design it.", List.of("Short links"),
+                        List.of(new RubricItem("r", 3))));
+
+        assertThat(AssessmentView.from("id", Seniority.MID, assessment, null).codeReview().aiPrompt()).isEmpty();
     }
 }

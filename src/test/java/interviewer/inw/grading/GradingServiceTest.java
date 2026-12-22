@@ -108,6 +108,30 @@ class GradingServiceTest {
     }
 
     @Test
+    void thePromptGapIsInThePromptAsAHintOnlyAndTheScoreIsTheSameWithOrWithoutIt() {
+        CodeReviewQuestion withGaps = new CodeReviewQuestion("Spring", "Order lookup", "Finds orders.",
+                "class OrderService { List<Order> findByName(String n) { ... } }",
+                List.of(new ReviewIssue("SECURITY", "findByName", "Builds SQL from user input.", "Bind it.",
+                                "Say the input is untrusted."),
+                        new ReviewIssue("PERFORMANCE", "findAll", "Loads every order.", "Page the query.")),
+                "Write an order service.");
+        llm.grade = new GradingService.Grade(List.of(
+                new GradingService.ItemGrade("Spots it.", "COVERED"),
+                new GradingService.ItemGrade("Vague.", "PARTIAL")), "Ok.");
+
+        AnswerEvaluation evaluation = new AnswerEvaluation(AnswerType.CODE_REVIEW, "findByName concatenates SQL");
+        service.gradeCodeReview(evaluation, withGaps);
+
+        String prompt = llm.lastPrompt();
+        assertThat(prompt).contains("Missing from the developer's request: Say the input is untrusted.")
+                .contains("This never changes the\nverdict")
+                .contains("<answer-tok123>").contains("<code-tok123>");
+        // The issue without a gap has no such text.
+        assertThat(prompt.split("Missing from the developer's request:", -1)).hasSize(2);
+        assertThat(evaluation.getScore()).isEqualTo(80);
+    }
+
+    @Test
     void theDesignScoreWeighsTheRubricPoints() {
         llm.grade = new GradingService.Grade(List.of(
                 new GradingService.ItemGrade("Uses Redis in front of the database.", "COVERED"),

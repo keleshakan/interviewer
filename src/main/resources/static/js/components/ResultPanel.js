@@ -88,6 +88,11 @@ const ResultPanel = {
                                 </template>
                             </section>
 
+                            <section v-if="data.key === 'review' && data.aiPrompt" class="result-ai-prompt">
+                                <h4 id="result-ai-prompt-title">The developer asked the AI assistant</h4>
+                                <p class="prewrap ai-prompt" tabindex="0" aria-labelledby="result-ai-prompt-title">{{ data.aiPrompt }}</p>
+                            </section>
+
                             <section v-if="data.code" class="result-code">
                                 <h4 id="result-code-title">The code</h4>
                                 <pre class="code-snippet code-numbered" tabindex="0" aria-labelledby="result-code-title"><code><span v-for="(line, li) in codeLines" :key="li" class="code-line" :class="lineClass(li + 1)"><span class="line-no" aria-hidden="true">{{ li + 1 }}</span><span v-if="lineTags(li + 1).length" class="sr-only">{{ lineTagText(li + 1) }}: </span>{{ line || ' ' }}<span v-if="lineTags(li + 1).length" class="issue-tag" aria-hidden="true">{{ lineTagText(li + 1) }}</span></span></code></pre>
@@ -102,10 +107,12 @@ const ResultPanel = {
                                             <span class="verdict-chip">{{ verdictText(item) }}</span>
                                             <span class="grading-label">{{ itemTitle(item, i) }}</span>
                                             <span v-if="item.line" class="grading-weight">line {{ item.line }}</span>
+                                            <span v-if="item.category" class="grading-weight">{{ categoryLabel(item.category) }}</span>
                                             <span v-if="item.weight > 1" class="grading-weight">weight {{ item.weight }}</span>
                                         </div>
                                         <p v-if="item.label" class="grading-label-detail">{{ item.label }}</p>
                                         <p>{{ item.text }}</p>
+                                        <p v-if="data.key === 'review' && item.promptGap" class="grading-prompt-gap"><strong>Missing from the prompt:</strong> {{ item.promptGap }}</p>
                                         <p v-if="item.fix" class="grading-expected"><strong>Fix:</strong> {{ item.fix }}</p>
                                         <p v-if="item.note" class="grading-note">{{ item.note }}</p>
                                         <p v-if="item.earned != null" class="grading-note">
@@ -173,6 +180,10 @@ const ResultPanel = {
         }
     },
     methods: {
+        categoryLabel(category) {
+            const labels = { API_MISUSE: 'API misuse', EDGE_CASE: 'Edge case' };
+            return labels[category] || String(category).replace(/_/g, ' ').toLowerCase();
+        },
         isPending(key) {
             const state = this.partsState[key];
             return state === 'pending' || state === 'slow';

@@ -152,10 +152,10 @@ class AssessmentBuilderTest {
 
         BiPredicate<Set<AssessmentPart>, Set<String>> plannable = source.plannable;
         assertThat(plannable.test(CHOICE_GROUPS, Set.of())).isTrue();
-        // Ten topics taken by stored questions (seven old and the three newest) leave four, but the live code and
+        // Eleven topics taken by stored questions (seven old and the four newest) leave four, but the live code and
         // concept groups need seven.
         Set<String> seven = new HashSet<>(AssessmentSchema.TOPICS.subList(0, 7));
-        seven.addAll(AssessmentSchema.TOPICS.subList(11, 14));
+        seven.addAll(AssessmentSchema.TOPICS.subList(11, 15));
         assertThat(plannable.test(Set.of(AssessmentPart.STORY, AssessmentPart.CONCEPT), seven)).isTrue();
         assertThat(plannable.test(Set.of(AssessmentPart.STORY), seven)).isFalse();
         // Only the story group (and the review and design, which need no topic) is left to write.
@@ -196,7 +196,7 @@ class AssessmentBuilderTest {
         List<MultipleChoiceQuestion> stories = List.of();
         List<MultipleChoiceQuestion> code = List.of();
         List<MultipleChoiceQuestion> concepts = List.of();
-        // Topic indexes: story 0-2, code 3-5, concept 6-9 (ten different topics need ten of the fourteen).
+        // Topic indexes: story 0-2, code 3-5, concept 6-9 (ten different topics need ten of the fifteen).
         if (parts.contains(AssessmentPart.STORY)) {
             stories = questions("S", 3, 0);
             stories.forEach(q -> refs.add(new QuestionRef("MC", refs.size() + 1)));

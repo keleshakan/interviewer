@@ -632,7 +632,8 @@ public class AssessmentGenerator {
             }
             String category = AssessmentSchema.ISSUE_CATEGORIES.contains(issue.category()) ? issue.category() : "BUG";
             issues.add(new GeneratedAssessment.ReviewIssue(category, location, issue.description().strip(),
-                    issue.fix() == null ? "" : issue.fix().strip()));
+                    issue.fix() == null ? "" : issue.fix().strip(), softText(issue.promptGap(),
+                    AssessmentSchema.MAX_PROMPT_GAP)));
         }
         if (!problems.isEmpty()) {
             log.warn("The code review question breaks the length limits: {}", String.join("; ", problems));
@@ -645,7 +646,20 @@ public class AssessmentGenerator {
         // Only the text the candidate reads gets invented names: the code must stay as the issues describe it.
         return new GeneratedAssessment.CodeReviewQuestion(AssessmentSchema.canonicalTopic(q.topic()),
                 RealNames.replace(q.title().strip()), RealNames.replace(orEmptyText(q.context()).strip()), code,
-                List.copyOf(issues));
+                List.copyOf(issues), RealNames.replace(orEmptyText(softText(q.aiPrompt(),
+                AssessmentSchema.MAX_AI_PROMPT))));
+    }
+
+    /**
+     * The stripped text of a soft field, or null when it is missing; a too long one is cut, never a reason to drop the
+     * question, because the candidate can review the code without it.
+     */
+    private static String softText(String text, int max) {
+        if (isBlank(text)) {
+            return null;
+        }
+        String stripped = text.strip();
+        return RealNames.replace(stripped.length() > max ? stripped.substring(0, max).stripTrailing() : stripped);
     }
 
     /**
@@ -695,9 +709,17 @@ public class AssessmentGenerator {
         return """
                 Write a code review question for a programming assessment for a %s Java developer (%s)
 
-                The candidate reads realistic code that a colleague (or an AI assistant) wrote and writes a review:
-                the problems they find and how to fix them. This tests what a developer does most today: reading,
-                judging and correcting code they did not write.
+                The candidate reads realistic code that an AI coding assistant produced for a developer's request and
+                writes a review: the problems they find and how to fix them. This tests what a developer does most
+                today: reading, judging and correcting code they did not write. The code looks like fluent assistant
+                output: complete, tidy and plausible, and it compiles. First write aiPrompt: the short, realistic and
+                slightly under-specified request the developer gave the assistant (one to three sentences, naming the
+                stack). Each issue also gets a promptGap: one sentence on what the request should have said to prevent
+                it. Issue categories: besides the usual ones, API_MISUSE is a real API used in a way that looks right
+                but behaves differently (wrong parameter order or unit, a shared non-thread-safe object, a duplicate
+                key in Collectors.toMap, List.of immutability, @Transactional self-invocation, YYYY instead of yyyy),
+                and EDGE_CASE is null, empty, overflow, time zone, off-by-one or partial failure. Never use a method
+                that does not exist: it would not compile and would give the issue away.
 
                 Size and issues for this level:
                 %s
@@ -893,10 +915,21 @@ public class AssessmentGenerator {
     }
 
     /** The JSON shape of the code review call; must stay in sync with {@link AssessmentSchema#codeReview}. */
-    record LlmCodeReview(String topic, String title, String context, List<LlmReviewIssue> issues, String code) {
+    record LlmCodeReview(String topic, String title, String context, List<LlmReviewIssue> issues, String code,
+                         String aiPrompt) {
+
+        /** A reply without the soft aiPrompt field. */
+        LlmCodeReview(String topic, String title, String context, List<LlmReviewIssue> issues, String code) {
+            this(topic, title, context, issues, code, null);
+        }
     }
 
-    record LlmReviewIssue(String category, String location, String description, String fix) {
+    record LlmReviewIssue(String category, String location, String description, String fix, String promptGap) {
+
+        /** An issue without the soft promptGap field. */
+        LlmReviewIssue(String category, String location, String description, String fix) {
+            this(category, location, description, fix, null);
+        }
     }
 
     /** The JSON shape of the design call; must stay in sync with {@link AssessmentSchema#design}. */

@@ -81,6 +81,31 @@ class ReviewViewsTest {
     }
 
     @Test
+    void theAiPromptAndThePromptGapsAreMappedAndOlderRowsGiveNulls() {
+        CodeReviewQuestion withGaps = new CodeReviewQuestion("Spring", "Order lookup", "Finds orders.", CODE,
+                List.of(new ReviewIssue("API_MISUSE", "findByName", "d", "f", "Say it is multi-tenant."),
+                        new ReviewIssue("EDGE_CASE", "findAll", "d", "f")),
+                "Write an order service.");
+        AnswerEvaluation e = graded(AnswerType.CODE_REVIEW, "r", withGaps, 50, "Ok.",
+                List.of(item("API_MISUSE · findByName", 1, Verdict.COVERED, "n"),
+                        item("EDGE_CASE · findAll", 1, Verdict.MISSED, "n")));
+        ReviewView view = ReviewViews.build(result(e), e);
+
+        assertThat(view.aiPrompt()).isEqualTo("Write an order service.");
+        assertThat(view.items()).extracting(ReviewView.Item::promptGap).containsExactly("Say it is multi-tenant.", null);
+
+        // Stored before the fields existed: no aiPrompt and no promptGap keys at all.
+        AnswerEvaluation old = new AnswerEvaluation(AnswerType.CODE_REVIEW, "r");
+        old.attachQuestion("{\"topic\":\"Spring\",\"title\":\"T\",\"context\":\"C\",\"code\":\"class A { void f() {} }\","
+                + "\"issues\":[{\"category\":\"BUG\",\"location\":\"f\",\"description\":\"d\",\"fix\":\"x\"}]}");
+        old.fail(NOW);
+        ReviewView oldView = ReviewViews.build(result(old), old);
+        assertThat(oldView.available()).isTrue();
+        assertThat(oldView.aiPrompt()).isNull();
+        assertThat(oldView.items()).extracting(ReviewView.Item::promptGap).containsOnlyNulls();
+    }
+
+    @Test
     void aDesignHasRubricItemsWithWeightedEarnedSharesAndNoCodeFields() {
         AnswerEvaluation e = graded(AnswerType.DESIGN, "my design", DESIGN, 62, "Solid.",
                 List.of(item(null, 3, Verdict.PARTIAL, "Mentioned."), item(null, 1, Verdict.COVERED, "Yes."),
@@ -194,10 +219,11 @@ class ReviewViewsTest {
         var tree = JSON.readTree(JSON.writeValueAsString(ReviewViews.build(result(e), e)));
 
         assertThat(tree.propertyNames()).containsExactlyInAnyOrder("key", "status", "available", "title", "context",
-                "scenario", "code", "requirements", "answer", "feedback", "score", "points", "maxPoints", "items");
+                "scenario", "code", "requirements", "answer", "feedback", "score", "points", "maxPoints", "items",
+                "aiPrompt");
         assertThat(tree.get("status").asString()).isEqualTo("DONE");
         assertThat(tree.get("items").get(0).propertyNames()).containsExactlyInAnyOrder("label", "category",
-                "location", "line", "text", "fix", "weight", "earned", "verdict", "note");
+                "location", "line", "text", "fix", "weight", "earned", "verdict", "note", "promptGap");
         assertThat(tree.get("items").get(0).get("verdict").asString()).isEqualTo("COVERED");
         assertThat(tree.get("items").get(0).get("earned").asDouble()).isEqualTo(1.0);
         assertThat(tree.toString()).doesNotContain("problemJson", "detailsJson");

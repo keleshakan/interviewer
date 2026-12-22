@@ -37,6 +37,17 @@ class AssessmentSchemaTest {
     }
 
     @Test
+    void theAiPromptComesBeforeTheIssuesAndEachIssueHasAPromptGapAndTheNewCategories() {
+        Map<String, Object> schema = AssessmentSchema.codeReview(4);
+        List<String> names = propertyNames(schema);
+        assertThat(names.indexOf("aiPrompt")).isGreaterThanOrEqualTo(0).isLessThan(names.indexOf("issues"));
+        assertThat(names.indexOf("issues")).isLessThan(names.indexOf("code"));
+        Map<String, Object> issue = items(property(schema, "issues"));
+        assertThat(propertyNames(issue)).contains("promptGap");
+        assertThat(property(issue, "category").get("enum")).asList().contains("API_MISUSE", "EDGE_CASE", "BUG");
+    }
+
+    @Test
     void codeQuestionsStillRequireASnippet() {
         Map<String, Object> codeQuestions = property(AssessmentSchema.multipleChoice(5, 3, 2), "codeQuestions");
         Map<String, Object> code = property(items(codeQuestions), "code");

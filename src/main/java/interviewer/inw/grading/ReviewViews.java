@@ -56,7 +56,7 @@ final class ReviewViews {
                 return unavailable(key, evaluation, answer, feedback, score, points, max);
             }
             return new ReviewView(key, evaluation.getStatus(), true, q.title(), q.context(), null, q.code(),
-                    List.of(), answer, feedback, score, points, max, reviewItems(q, details));
+                    List.of(), answer, feedback, score, points, max, reviewItems(q, details), q.aiPrompt());
         }
         DesignQuestion q = read(evaluation.getProblemJson(), DesignQuestion.class);
         if (q == null || q.rubric() == null) {
@@ -64,13 +64,13 @@ final class ReviewViews {
         }
         return new ReviewView(key, evaluation.getStatus(), true, q.title(), null, q.scenario(), null,
                 q.requirements() == null ? List.of() : q.requirements(), answer, feedback, score, points, max,
-                designItems(q, details));
+                designItems(q, details), null);
     }
 
     private static ReviewView unavailable(String key, AnswerEvaluation evaluation, String answer, String feedback,
                                           Integer score, Integer points, int max) {
         return new ReviewView(key, evaluation.getStatus(), false, null, null, null, null, List.of(), answer,
-                feedback, score, points, max, List.of());
+                feedback, score, points, max, List.of(), null);
     }
 
     private static List<ReviewView.Item> reviewItems(CodeReviewQuestion q, List<GradedItem> details) {
@@ -81,7 +81,7 @@ final class ReviewViews {
             ReviewIssue issue = q.issues().get(i);
             GradedItem found = matches ? details.get(i) : null;
             items.add(item(issue.category() + " · " + issue.location(), issue.category(), issue.location(),
-                    line(q.code(), issue.location()), issue.description(), issue.fix(), 1, found));
+                    line(q.code(), issue.location()), issue.description(), issue.fix(), 1, found, issue.promptGap()));
         }
         return items;
     }
@@ -92,17 +92,17 @@ final class ReviewViews {
         for (int i = 0; i < q.rubric().size(); i++) {
             RubricItem point = q.rubric().get(i);
             items.add(item(null, null, null, null, point.point(), null, Math.max(1, point.weight()),
-                    matches ? details.get(i) : null));
+                    matches ? details.get(i) : null, null));
         }
         return items;
     }
 
     private static ReviewView.Item item(String label, String category, String location, Integer line, String text,
-                                        String fix, int weight, GradedItem found) {
+                                        String fix, int weight, GradedItem found, String promptGap) {
         GradedItem.Verdict verdict = found == null ? null : found.verdict();
         Double earned = verdict == null ? null : Math.round(weight * GradingScores.share(verdict) * 10) / 10.0;
         return new ReviewView.Item(label, category, location, line, text, fix, weight, earned, verdict,
-                verdict == null ? null : found.note());
+                verdict == null ? null : found.note(), promptGap);
     }
 
     /**

@@ -197,8 +197,11 @@ public class GradingService {
         for (int i = 0; i < question.issues().size(); i++) {
             GeneratedAssessment.ReviewIssue issue = question.issues().get(i);
             issues.append(i + 1).append(". [").append(issue.category()).append("] in ").append(issue.location())
-                    .append(": ").append(issue.description()).append(" Expected fix: ").append(issue.fix())
-                    .append('\n');
+                    .append(": ").append(issue.description()).append(" Expected fix: ").append(issue.fix());
+            if (!isBlank(issue.promptGap())) {
+                issues.append(" Missing from the developer's request: ").append(issue.promptGap());
+            }
+            issues.append('\n');
         }
         String token = delimiterTokens.get();
         String userPrompt = """
@@ -223,6 +226,9 @@ public class GradingService {
                   it.
                 - MISSED: the review does not mention this problem. A remark about the same method that is about a
                   different problem does not count.
+                Where an issue lists what was missing from the developer's request, the code came from an AI assistant.
+                If the review also names that gap, you may say so in the note of that item. This never changes the
+                verdict: judge only whether the problem and a working fix are covered.
                 Then write 2-4 sentences of feedback addressed to the candidate: what they caught, the most important
                 issue they missed, and any valid problem they found that is not in the list.
                 """.replace("{T}", token).formatted(question.title(), question.context(), question.code(), issues,

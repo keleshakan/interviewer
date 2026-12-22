@@ -21,7 +21,15 @@ final class TopicGuides {
             "Build & DevOps", "Maven and Gradle (scopes, dependency conflicts, build lifecycle), Docker images and "
                     + "layers, CI/CD pipelines, configuration and the twelve-factor app, health checks, "
                     + "logs/metrics/tracing. Junior: what each tool does; mid: dependency and image behaviour; "
-                    + "senior: pipeline and rollout trade-offs.");
+                    + "senior: pipeline and rollout trade-offs.",
+            "AI-Assisted Development", "Prompting and context windows, LLM limits (no knowledge of your code, "
+                    + "non-deterministic output), hallucination and grounding, reviewing and testing AI-written "
+                    + "code, RAG versus fine-tuning, chunking and retrieval, agent tools and permissions, prompt "
+                    + "injection mitigations, cost, latency and privacy of sending code to a service. Use short "
+                    + "scenarios with one clearly best action. Junior: give useful context, spot a hallucinated "
+                    + "API, decide what to verify; mid: chunking and RAG choices, injection mitigations, testing AI "
+                    + "output; senior: evaluation, governance, cost and latency trade-offs. No brand names, "
+                    + "versions, prices, benchmark scores or opinion questions.");
 
     private TopicGuides() {
     }

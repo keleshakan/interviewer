@@ -224,8 +224,8 @@ class QuestionPlanTest {
 
     @Test
     void anImpossibleReservationThrows() {
-        // Nine topics are left, the ten questions of the whole assessment need ten.
-        Set<String> reserved = Set.copyOf(AssessmentSchema.TOPICS.subList(0, 5));
+        // Nine topics are left (six of fifteen reserved), the ten questions of the whole assessment need ten.
+        Set<String> reserved = Set.copyOf(AssessmentSchema.TOPICS.subList(0, 6));
 
         assertThatThrownBy(() -> QuestionPlan.random(Seniority.MID, new Random(1), reserved))
                 .isInstanceOf(IllegalStateException.class);
@@ -252,9 +252,9 @@ class QuestionPlanTest {
         assertThat(QuestionPlan.canPlan(Seniority.MID, three, Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT)))
                 .isTrue();
         assertThat(QuestionPlan.canPlan(Seniority.MID, three, all)).isTrue();
-        // Five reserved topics leave nine: the code and concept groups (seven questions) fit, all three groups
+        // Six reserved topics leave nine: the code and concept groups (seven questions) fit, all three groups
         // (ten) do not.
-        Set<String> five = Set.copyOf(AssessmentSchema.TOPICS.subList(0, 5));
+        Set<String> five = Set.copyOf(AssessmentSchema.TOPICS.subList(0, 6));
         assertThat(QuestionPlan.canPlan(Seniority.MID, five, Set.of(AssessmentPart.CODE, AssessmentPart.CONCEPT)))
                 .isTrue();
         assertThat(QuestionPlan.canPlan(Seniority.MID, five, all)).isFalse();
@@ -268,7 +268,7 @@ class QuestionPlanTest {
     }
 
     private static final List<String> NEW_TOPICS = List.of("Security", "Messaging & Distributed Systems",
-            "Build & DevOps");
+            "Build & DevOps", "AI-Assisted Development");
 
     @Test
     void newTopicsAreNeverInTheCodeGroupButCanBeInStoriesAndConcepts() {
@@ -289,7 +289,9 @@ class QuestionPlanTest {
 
     @Test
     void newTopicsHaveNoCodeTheme() {
-        assertThat(AssessmentSchema.TOPICS).hasSize(14).containsAll(NEW_TOPICS);
+        assertThat(AssessmentSchema.TOPICS).hasSize(15).containsAll(NEW_TOPICS);
+        assertThat(AssessmentSchema.TOPICS.get(14)).isEqualTo("AI-Assisted Development");
+        assertThat(AssessmentSchema.TOPICS).doesNotHaveDuplicates();
         for (Seniority level : Seniority.values()) {
             assertThat(CodeThemes.forLevel(level)).extracting(CodeTheme::topic).doesNotContainAnyElementsOf(NEW_TOPICS);
         }
@@ -297,7 +299,7 @@ class QuestionPlanTest {
 
     @Test
     void planWithReservedTopicsStaysFeasible() {
-        // Only Spring & Hibernate, System Design and the three new topics are free.
+        // Only Spring & Hibernate, System Design and the four new topics are free.
         Set<String> reserved = new HashSet<>(AssessmentSchema.TOPICS);
         reserved.removeAll(NEW_TOPICS);
         reserved.removeAll(Set.of("Spring & Hibernate", "System Design"));
@@ -321,9 +323,17 @@ class QuestionPlanTest {
                 .isSubsetOf(AssessmentSchema.TOPICS);
         for (String topic : NEW_TOPICS) {
             assertThat(TopicGuides.of(topic)).isPresent();
-            assertThat(TopicGuides.of(topic).orElseThrow().length()).isLessThan(500);
+            assertThat(TopicGuides.of(topic).orElseThrow().length()).isLessThan(800);
         }
         assertThat(TopicGuides.of("Java Language")).isEmpty();
+    }
+
+    @Test
+    void theAiTopicHasAGuideCoveringTheScopeAndAllThreeLevels() {
+        String guide = TopicGuides.of("AI-Assisted Development").orElseThrow();
+
+        assertThat(guide).contains("hallucination").contains("RAG").contains("prompt injection")
+                .contains("Junior:").contains("mid:").contains("senior:");
     }
 
     @Test

@@ -539,9 +539,10 @@ public class AssessmentController {
     }
 
     /** The code to review as the candidate sees it: never the planted issues. */
-    public record CodeReviewView(String title, String context, String code) {
+    public record CodeReviewView(String title, String context, String code, String aiPrompt) {
         static CodeReviewView from(GeneratedAssessment.CodeReviewQuestion q) {
-            return new CodeReviewView(q.title(), q.context(), q.code());
+            // Never null, so the page needs no null check; empty hides the block.
+            return new CodeReviewView(q.title(), q.context(), q.code(), q.aiPrompt() == null ? "" : q.aiPrompt());
         }
     }
 

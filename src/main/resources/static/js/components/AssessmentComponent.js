@@ -245,6 +245,11 @@ const AssessmentComponent = {
                             </div>
                             <h3 class="open-title">{{ codeReview.title }}</h3>
                             <p class="prewrap scenario">{{ codeReview.context }}</p>
+                            <div v-if="codeReview.aiPrompt" class="ai-prompt-block">
+                                <p id="ai-prompt-label" class="label">The developer asked the AI assistant:</p>
+                                <p class="prewrap ai-prompt" aria-labelledby="ai-prompt-label">{{ codeReview.aiPrompt }}</p>
+                                <p class="editor-hint">The code below is the AI's answer. Review it as you would a pull request.</p>
+                            </div>
                             <pre class="code-snippet code-numbered" aria-label="Code to review, with line numbers"><code><span v-for="(line, li) in reviewLines" :key="li" class="code-line"><span class="line-no" aria-hidden="true">{{ li + 1 }}</span>{{ line || ' ' }}</span></code></pre>
 
                             <label class="label" for="review-answer">Your review</label>

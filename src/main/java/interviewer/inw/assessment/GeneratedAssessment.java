@@ -61,8 +61,14 @@ public record GeneratedAssessment(
             String title,
             String context,
             String code,
-            List<ReviewIssue> issues
+            List<ReviewIssue> issues,
+            String aiPrompt
     ) implements Serializable {
+
+        /** Questions stored before the AI-prompt field existed have none (null). */
+        public CodeReviewQuestion(String topic, String title, String context, String code, List<ReviewIssue> issues) {
+            this(topic, title, context, code, issues, null);
+        }
     }
 
     /**
@@ -71,8 +77,13 @@ public record GeneratedAssessment(
      * @param category one of {@code AssessmentSchema.ISSUE_CATEGORIES}, such as BUG or SECURITY
      * @param location the method or field it is in, as named in the code
      */
-    public record ReviewIssue(String category, String location, String description, String fix)
+    public record ReviewIssue(String category, String location, String description, String fix, String promptGap)
             implements Serializable {
+
+        /** An issue without a prompt gap, as stored before that field existed. */
+        public ReviewIssue(String category, String location, String description, String fix) {
+            this(category, location, description, fix, null);
+        }
     }
 
     /**
