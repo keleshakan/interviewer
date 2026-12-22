@@ -28,6 +28,35 @@ const DashboardComponent = {
                             <p>See your results by topic and get feedback on what to study next</p>
                             <button class="btn btn-primary btn-sm" @click="$router.push('/learn')">Review My Results</button>
                         </div>
+
+                        <div class="card-box">
+                            <div class="card-icon">🧠</div>
+                            <h3>Practice</h3>
+                            <p>Train on the topics you choose, with the explanation after every answer</p>
+                            <button class="btn btn-primary btn-sm" @click="$router.push('/practice')">Start Practising</button>
+                        </div>
+
+                        <div class="card-box">
+                            <div class="card-icon">🗂️</div>
+                            <h3>Results History</h3>
+                            <p>Reopen past assessments with every question, answer and grade</p>
+                            <button class="btn btn-primary btn-sm" @click="$router.push('/results')">Open Results History</button>
+                        </div>
+
+                        <div class="card-box">
+                            <div class="card-icon">📈</div>
+                            <h3>Your Progress</h3>
+                            <p>See how your points, topics and timing change over time</p>
+                            <button class="btn btn-primary btn-sm" @click="$router.push('/progress')">See My Progress</button>
+                        </div>
+
+                        <div class="card-box">
+                            <div class="card-icon">🔁</div>
+                            <h3>Review mistakes</h3>
+                            <p>Questions you missed come back on a schedule until they stick</p>
+                            <p v-if="dueCount !== null" class="review-due-badge" role="status">{{ dueCount }} due</p>
+                            <button class="btn btn-primary btn-sm" @click="$router.push('/review')">Review Mistakes</button>
+                        </div>
                     </div>
 
                     <section class="info-section dashboard-feedback">
@@ -84,7 +113,9 @@ const DashboardComponent = {
             statusLabels: TOPIC_STATUS_LABELS,
             loading: false,
             error: '',
-            overview: null
+            overview: null,
+            dueCount: null,
+            destroyed: false
         };
     },
     computed: {
@@ -100,6 +131,17 @@ const DashboardComponent = {
         }
     },
     methods: {
+        /** Number of review questions due; no number is shown if the request fails. */
+        async loadDueCount() {
+            try {
+                const response = await fetch('/api/review/summary', { credentials: 'include' });
+                if (!response.ok || this.destroyed) return;
+                const body = await response.json();
+                if (!this.destroyed && body && Number.isFinite(body.dueCount)) this.dueCount = body.dueCount;
+            } catch (e) {
+                // Silent: the card works without a number.
+            }
+        },
         async loadFeedback() {
             this.loading = true;
             this.error = '';
@@ -126,5 +168,9 @@ const DashboardComponent = {
     },
     created() {
         this.loadFeedback();
+        this.loadDueCount();
+    },
+    unmounted() {
+        this.destroyed = true;
     }
 };

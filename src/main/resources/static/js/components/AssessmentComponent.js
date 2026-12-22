@@ -73,7 +73,7 @@ const GradingItems = {
 };
 
 const AssessmentComponent = {
-    components: { AppNavbar, GradingItems },
+    components: { AppNavbar, GradingItems, ResultPanel },
     template: `
         <div class="main-app">
             <app-navbar></app-navbar>
@@ -383,9 +383,9 @@ const AssessmentComponent = {
                                         </p>
                                         <p v-if="part.data.feedback" class="evaluation-feedback">{{ part.data.feedback }}</p>
                                     </template>
-                                    <button v-if="part.state === 'done'" type="button"
+                                    <button v-if="part.state === 'done' || part.state === 'failed'" type="button"
                                             class="btn btn-secondary btn-sm evaluation-solution-btn"
-                                            @click="openSection(part.key)">See what was expected</button>
+                                            @click="openResultPanel(part.key, $event)">{{ part.key === 'review' ? 'See the review details' : 'See the design details' }}</button>
                                 </div>
                             </div>
 
@@ -398,6 +398,10 @@ const AssessmentComponent = {
                             </div>
                         </section>
                     </template>
+
+                    <result-panel v-if="resultPanelKey && result" :result-id="result.resultId"
+                                  :initial-key="resultPanelKey" :parts-state="partsState" :cached="panelParts"
+                                  @loaded="onPanelLoaded" @close="closeResultPanel"></result-panel>
 
                     <div v-if="awayWarning" class="focus-warning-backdrop">
                         <div class="focus-warning" role="alertdialog" aria-modal="true"
@@ -433,6 +437,9 @@ const AssessmentComponent = {
             submitError: '',
             result: null,
             evaluation: null,
+            // The result panel: which part it opened on (null = closed) and the parts loaded for this result.
+            resultPanelKey: null,
+            panelParts: {},
             pollTimer: null,
             genTimer: null,
             destroyed: false,
@@ -587,6 +594,12 @@ const AssessmentComponent = {
         endedByLeaving() {
             return !!this.result && !!this.result.endedByLeaving;
         },
+        /** The state of each graded part, for the result panel. */
+        partsState() {
+            const state = {};
+            this.evaluationParts.forEach(part => { state[part.key] = part.state; });
+            return state;
+        },
         evaluationParts() {
             return [
                 { key: 'review', label: 'Code Review' },
@@ -649,6 +662,7 @@ const AssessmentComponent = {
             this.timeUpNote = '';
             this.checkInError = '';
             this.evaluation = null;
+            this.resetResultPanel();
             this.reviewAnswer = '';
             this.designAnswer = '';
             this.section = 'mc';
@@ -1079,6 +1093,7 @@ const AssessmentComponent = {
         startPolling() {
             this.stopPolling();
             this.evaluation = null;
+            this.resetResultPanel();
             this.pollTimedOut = false;
             this.pollEvaluation(this.pollId, Date.now());
         },
@@ -1153,6 +1168,26 @@ const AssessmentComponent = {
             const noun = part.key === 'review' ? 'issues found' : 'points covered';
             return `${found} of ${items.length} ${noun}` + (partly ? `, ${partly} partly` : '');
         },
+        resetResultPanel() {
+            this.resultPanelKey = null;
+            this.panelParts = {};
+            this.resultPanelOpener = null;
+        },
+        openResultPanel(key, event) {
+            this.resultPanelOpener = event ? event.currentTarget : null;
+            this.resultPanelKey = key;
+        },
+        onPanelLoaded({ key, data }) {
+            this.panelParts = { ...this.panelParts, [key]: data };
+        },
+        closeResultPanel() {
+            this.resultPanelKey = null;
+            const opener = this.resultPanelOpener;
+            this.resultPanelOpener = null;
+            this.$nextTick(() => {
+                if (opener && document.body.contains(opener)) opener.focus();
+            });
+        },
         handleUnauthorized(response) {
             if (response.status !== 401) return false;
             localStorage.removeItem('authenticated');
@@ -1220,7 +1255,7 @@ const AssessmentComponent = {
          */
         onShortcut(event) {
             if (!this.assessment || this.section !== 'mc') return;
-            if (this.awayWarning || this.confirmingAdvance || this.advancing || this.endingForLeaving) return;
+            if (this.resultPanelKey || this.awayWarning || this.confirmingAdvance || this.advancing || this.endingForLeaving) return;
             if (!event.key || event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return;
             const target = event.target;
             if (isTextTarget(target)) return;

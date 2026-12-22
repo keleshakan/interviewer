@@ -102,3 +102,11 @@ code-runner:
     # Wall time per test run in the container; longer than the local 4 s because starting a container takes
     # about a second, so tests get more time with Docker.
     timeout: 10s
+
+practice:
+  # Practice sessions one user may start per rolling hour; more get 429. Counted in memory, so a restart resets it.
+  max-starts-per-hour: ${PRACTICE_MAX_STARTS_PER_HOUR:30}
+
+review:
+  # Review sessions one user may start per rolling hour; more get 429. Counted separately from practice, in memory.
+  max-starts-per-hour: ${REVIEW_MAX_STARTS_PER_HOUR:30}

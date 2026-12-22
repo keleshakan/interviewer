@@ -1,10 +1,18 @@
 const AppNavbar = {
     template: `
-        <nav class="navbar">
+        <header class="navbar">
             <div class="navbar-brand">
                 <router-link to="/dashboard" class="brand-link"><h1>Interviewer</h1></router-link>
             </div>
             <div class="navbar-menu">
+                <nav class="navbar-links" aria-label="Main">
+                    <router-link to="/dashboard" class="navbar-link">Dashboard</router-link>
+                    <router-link to="/practice" class="navbar-link">Practice</router-link>
+                    <router-link to="/review" class="navbar-link" :aria-label="reviewLabel">Review<span v-if="dueCount > 0" aria-hidden="true"> ({{ dueCount }})</span></router-link>
+                    <router-link to="/results" class="navbar-link">Results</router-link>
+                    <router-link to="/progress" class="navbar-link">Progress</router-link>
+                    <router-link to="/learn" class="navbar-link">Learn</router-link>
+                </nav>
                 <div ref="userMenu" class="user-menu" @keydown.esc="closeMenu(true)">
                     <button ref="toggle" type="button" class="user-menu-toggle" aria-haspopup="menu"
                             :aria-expanded="menuOpen ? 'true' : 'false'" @click="menuOpen = !menuOpen">
@@ -24,20 +32,36 @@ const AppNavbar = {
                     </div>
                 </div>
             </div>
-        </nav>
+        </header>
     `,
     data() {
         return {
             currentUser: localStorage.getItem('username') || 'User',
-            menuOpen: false
+            menuOpen: false,
+            dueCount: 0,
+            destroyed: false
         };
     },
     computed: {
         initial() {
             return this.currentUser.charAt(0).toUpperCase();
+        },
+        reviewLabel() {
+            return this.dueCount > 0 ? `Review, ${this.dueCount} due` : 'Review';
         }
     },
     methods: {
+        /** The number of review questions that are due. Any failure leaves the link without a number. */
+        async loadDueCount() {
+            try {
+                const response = await fetch('/api/review/summary', { credentials: 'include' });
+                if (!response.ok || this.destroyed) return;
+                const body = await response.json();
+                if (!this.destroyed && body && Number.isFinite(body.dueCount)) this.dueCount = body.dueCount;
+            } catch (e) {
+                // Silent: the number is only a hint.
+            }
+        },
         /** @param refocus put the focus back on the name button (after Escape) */
         closeMenu(refocus) {
             if (!this.menuOpen) return;
@@ -65,8 +89,12 @@ const AppNavbar = {
     },
     mounted() {
         document.addEventListener('click', this.closeOnOutsideClick);
+        window.addEventListener('review-updated', this.loadDueCount);
+        this.loadDueCount();
     },
     unmounted() {
+        this.destroyed = true;
         document.removeEventListener('click', this.closeOnOutsideClick);
+        window.removeEventListener('review-updated', this.loadDueCount);
     }
 };

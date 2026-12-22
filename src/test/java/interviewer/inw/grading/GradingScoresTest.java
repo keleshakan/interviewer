@@ -20,6 +20,13 @@ class GradingScoresTest {
     }
 
     @Test
+    void theShareOfAVerdictIsTheOnePlaceThePartialShareIsKnown() {
+        assertThat(GradingScores.share(Verdict.COVERED)).isEqualTo(1.0);
+        assertThat(GradingScores.share(Verdict.PARTIAL)).isEqualTo(GradingScores.PARTIAL_SHARE).isEqualTo(0.6);
+        assertThat(GradingScores.share(Verdict.MISSED)).isZero();
+    }
+
+    @Test
     void aPartlyCoveredPointEarnsSixtyPercentOfItsWeight() {
         assertThat(GradingScores.open(List.of(item(1, Verdict.PARTIAL)))).isEqualTo(60);
         // 1 + 0.6 + 0 of 3 issues.

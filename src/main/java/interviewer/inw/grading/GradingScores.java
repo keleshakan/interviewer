@@ -11,6 +11,15 @@ final class GradingScores {
     private GradingScores() {
     }
 
+    /** The share of a point's weight a verdict earns; the one place that knows the partial share. */
+    static double share(GradedItem.Verdict verdict) {
+        return switch (verdict) {
+            case COVERED -> 1.0;
+            case PARTIAL -> PARTIAL_SHARE;
+            case MISSED -> 0.0;
+        };
+    }
+
     /**
      * 0-100: the share of the weighted points (planted issues or rubric points) the answer covers, a covered point
      * counting fully and a partial one {@link #PARTIAL_SHARE}. 0 when there are no points.
@@ -21,11 +30,7 @@ final class GradingScores {
         for (GradedItem item : items) {
             int weight = Math.max(1, item.weight());
             total += weight;
-            earned += weight * switch (item.verdict()) {
-                case COVERED -> 1.0;
-                case PARTIAL -> PARTIAL_SHARE;
-                case MISSED -> 0.0;
-            };
+            earned += weight * share(item.verdict());
         }
         return total == 0 ? 0 : (int) Math.round(100 * earned / total);
     }

@@ -30,7 +30,7 @@ class LearningServiceRecordTest {
 
     private final AssessmentResultRepository results = mock(AssessmentResultRepository.class);
     private final UserRepository users = mock(UserRepository.class);
-    private final LearningService service = new LearningService(results, null, users, Clock.systemUTC());
+    private final LearningService service = new LearningService(results, null, users, Clock.systemUTC(), mock(ReviewScheduler.class));
 
     private AssessmentResult record(CodeReviewQuestion review, String reviewAnswer, String designAnswer) {
         when(users.findByUsername("alice")).thenReturn(Optional.of(new User("alice", "x")));

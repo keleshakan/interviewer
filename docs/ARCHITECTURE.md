@@ -37,13 +37,14 @@ defines the `Clock` bean (`Clock.systemUTC()`).
 | Package | Owns | Main classes |
 |---|---|---|
 | `assessment` | Generating an assessment, levels, timed sections, the assessment API | `AssessmentController` (start, advance, submit, time limits; holds `StoredAssessment` in the session), `GenerationJobs` (background generation: one thread, queue of 4, jobs in memory, expiry 30 min after finishing), `GenerationJob` (one job's state, synchronized), `GenerationController` (`/api/assessment/generation`; the session holds only the job id `generationJob`; passes the signed-in username to `GenerationJobs.start`), `QuestionSource` (interface implemented by `bank.BankQuestionSource`: `pickFull` (always empty while review and design are not stored in the bank), `pickGroups`, `markServed`; `QuestionSource.NONE`), `QuestionRef`, `BankPick` (the bank-built assessment, its refs and how many were served before; server-side only), `GenerationStatus` (what the page polls), `GenerationStage` (the five stages and their labels), `GenerationProgress` (stage callback), `GenerationCancelledException`, `GenerationParts` (package-private: runs the parallel model calls of one generation on daemon threads, fail fast, `close()` interrupts unfinished parts), `AssessmentGenerator` (prompts, validation, option shuffling, the code review and design calls), `AssessmentSchema` (JSON schemas for the multiple-choice, code review, design and blind-review calls, question counts, fixed `TOPICS`: 14 names, listed in the 2026-12-20 decision), `TopicGuides` (short "cover" text for the three newest topics, added to story and concept plan lines), `QuestionKinds` (the kinds of questions and their instructions), `MultipleChoiceChecks` (rule checks of a question), `SnippetProgram` (turns a code question's snippet into a runnable program, reads what an answer claims; pure), `SnippetVerifier` (runs the snippet through `CodeRunner` and gives a MATCH / MISMATCH / SKIPPED verdict on the answer key), `QuestionReviewer` (blind review by the model), `QuestionPlan` (random topics, kinds, story settings, a setting and company for the review and for the design), `CodeThemes` (per-level code-snippet themes), `GeneratedAssessment` (server-side model incl. secrets: planted issues and rubric), `Seniority` (levels, production time limits, prompt guidance, planted-issue count), `Section` (mc / review / design), `TimeLimits` (applies `assessment.time-scale`), `AssessmentGenerationException` |
-| `grading` | Grading the review and design answers, running the model's snippets, polling endpoint | `GradingService` (single-thread background executor; grades each answer against its items in one model call), `GradedItem` (one planted issue or rubric point with its verdict), `CodeRunner` (compile locally with `--release 21`, then run each input through a `Sandbox`), `Sandbox` (package-private: how a run starts) with `LocalSandbox` (child JVM with limits) and `DockerSandbox` (throw-away container, optional), `SourceGuard` (static screen of the model's snippets for blocked APIs), `GradingScores` (score formula: weighted coverage), `EvaluationView` (what the browser sees), `GradingController`, `GradingCleanup` (marks interrupted grading FAILED at startup) |
-| `learning` | Persisted results and the "Learn from Mistakes" overview | Entities `AssessmentResult`, `QuestionAttempt`, `AnswerEvaluation`; repositories `AssessmentResultRepository`, `QuestionAttemptRepository`, `AnswerEvaluationRepository`; `LearningService`, `LearningController`, `LearningOverview`; `SectionSeconds`, `FocusLoss`, `AssessmentPoints` (points out of 100), `GradedQuestion`, enums `AnswerType`, `GradingStatus` |
+| `grading` | Grading the review and design answers, running the model's snippets, polling endpoint | `GradingService` (single-thread background executor; grades each answer against its items in one model call), `GradedItem` (one planted issue or rubric point with its verdict), `CodeRunner` (compile locally with `--release 21`, then run each input through a `Sandbox`), `Sandbox` (package-private: how a run starts) with `LocalSandbox` (child JVM with limits) and `DockerSandbox` (throw-away container, optional), `SourceGuard` (static screen of the model's snippets for blocked APIs), `GradingScores` (score formula: weighted coverage), `EvaluationView` (what the browser sees), `ReviewView` / `ReviewViews` (the result panel's data, built from the stored question, grading and answer; pure) and `ReviewNotReadyException`, `GradingController`, `GradingCleanup` (marks interrupted grading FAILED at startup) |
+| `learning` | Persisted results and the "Learn from Mistakes" overview | Entities `AssessmentResult`, `QuestionAttempt`, `AnswerEvaluation`; repositories `AssessmentResultRepository`, `QuestionAttemptRepository`, `AnswerEvaluationRepository`; `LearningService`, `LearningController`, `LearningOverview`; `ResultSummary` and `ResultDetail` (results history, 4.5a; points per part, and the saved questions with their options and answer key); `Trends` (pure, package-private) and `TrendsView` (progress page, 4.5b); spaced repetition (step 2d, 4.8): entity `ReviewItem` (table `review_items`) with `ReviewItemRepository`, `ReviewScheduler` (writes items after a submit and after a review answer, each write in its own `REQUIRES_NEW` transaction; builds the summary), `Leitner` (pure: the five boxes and their gaps), `QuestionFingerprint` (pure: the hash that says two questions are the same one) and `ReviewSummary` (due, total, next due, per box); `SectionSeconds`, `FocusLoss`, `AssessmentPoints` (points out of 100), `GradedQuestion`, enums `AnswerType`, `GradingStatus` |
 | `llm` | The only way to call the model | `LlmClient` (`Prompt` record, up to `llm.max-concurrent` requests at once in fair FIFO order, per-call timeout scaled by output tokens, JSON-schema output), `JsonSchemas` (schema builder helpers), `LlmException` (message is safe to show users) |
-| `bank` | The question bank (phase A of `docs/question-bank-plan.md`; the generator job follows in phase C) | Entity `BankMultipleChoice` (table `bank_mc_questions`; the old `bank_coding_questions` table is kept but no longer mapped, its rows retired by `CodingQuestionsRetirement` at startup), repository, `QuestionBank` (saves per item in its own transaction, de-duplicates by `ContentHash` and `NearDuplicates`, counts, `stats()`), `JsonColumns`, `McItem`, `SaveResult`, `BankCounts`, `BankStats`, `BankController` (`GET /api/bank/stats`, counts only); serving side (2026-12-20): `BankServing` + `BankServingRepository` (table `bank_servings`), `McRef` (light projection), `BankAssembler` (pure selection), `BankQuestionSource` (reads, maps rows to candidate questions, records servings). `bank` implements an interface of `assessment`; `assessment` never imports `bank` |
+| `bank` | The question bank (phase A of `docs/question-bank-plan.md`; the generator job follows in phase C) | Entity `BankMultipleChoice` (table `bank_mc_questions`; the old `bank_coding_questions` table is kept but no longer mapped, its rows retired by `CodingQuestionsRetirement` at startup), repository, `QuestionBank` (saves per item in its own transaction, de-duplicates by `ContentHash` and `NearDuplicates`, counts, `stats()`), `JsonColumns`, `McItem`, `SaveResult`, `BankCounts`, `BankStats`, `BankController` (`GET /api/bank/stats`, counts only); serving side (2026-12-20): `BankServing` + `BankServingRepository` (table `bank_servings`), `McRef` (light projection), `BankAssembler` (pure selection), `BankQuestionSource` (reads, maps rows to candidate questions, records servings); practice side (2026-12-22): `PracticeBank` (picks and maps questions, records answered ones as servings of type `MCP`), `PracticeSelection` (pure choice of ids), `PracticeQuestion` (server-side record with the key; never serialized). `bank` implements an interface of `assessment`; `assessment` never imports `bank` |
+| `practice` | Practice mode (step 2c) and review sessions (step 2d): quiz sessions, no model call | `PracticeController` (`/api/practice/start`, `/api/practice/answer`; keeps one `QuizSession` in the HTTP session under `quizSession`; answers 409 while an assessment is running), `PracticeService` (validates level, topics and count, then counts the per-user start, builds the session, checks answers), `ReviewController` (`/api/review/summary`, `/start`, `/answer`; uses the same `quizSession` attribute, so a review start replaces a practice session and the other way round), `ReviewSessionService` (rebuilds due questions from the attempt snapshots, checks answers and moves the item in the schedule), `StartLimiter` (rolling-hour start counter in memory; practice and review each own an instance), `QuizSession` (server side: user, source `PRACTICE` or `REVIEW`, items with the correct index and explanation, answered flags; `synchronized` record of the first answer, a repeat gets the stored result), `QuizView` (what the browser gets: questions without key; also `QuizAnswerResult` and, for review, `ReviewAnswerResult`), `PracticeException` (status, optional `code`, message). `practice` uses `bank.PracticeBank` and `assessment` (`AssessmentSchema.TOPICS`, `Seniority`, `AssessmentController.SESSION_KEY`; the schema class and the key are now public) |
 | `user` | Users and registration | `User` entity, `UserRepository`, `UserService` (also the `UserDetailsService`) |
 | `config` | Security | `SecurityConfig` (BCrypt, `AuthenticationManager`, filter chain, CORS) |
-| `controller` | Auth API and SPA forwarding | `AuthController`, `SpaController` |
+| `controller` | Auth API and SPA forwarding | `AuthController`, `SpaController` (forwards the page URLs, including `/results/**`, `/progress`, `/practice`, `/review`) |
 
 Dependency direction: `assessment` uses `grading` (`CodeRunner`, `GradingService`), `learning` and `llm`;
 `grading` uses `learning` (entities, repositories) and `llm`; `learning` uses `assessment` types
@@ -54,11 +55,19 @@ section 12).
 
 ### 4.1 Sign-in
 
-1. `POST /api/auth/register` with `{username, password, confirmPassword}`. `UserService.register` checks the name is
-   free and stores a BCrypt hash. Role is always `USER`.
+1. `POST /api/auth/register` with `{username, password, confirmPassword}`. `AuthController.RegistrationRequest`
+   validates: username 3-50 characters of letters, digits, `.`, `_`, `-`; password 8-72 characters and at most 72
+   bytes in UTF-8 (the BCrypt limit, checked separately because a non-ASCII password can pass the character limit);
+   the two passwords must match. A failure answers 400 `{"success": false, "message": ...}` (the controller's own
+   `@ExceptionHandler` keeps this shape and reports the first violation in a fixed order). `UserService.register`
+   then checks the name is free (400 with the same body when taken) and stores a BCrypt hash. Role is always `USER`.
 2. `POST /api/auth/login` with `{username, password}`. `AuthController` calls the `AuthenticationManager`
    (backed by `UserService`), then saves the `SecurityContext` into the HTTP session explicitly with
-   `HttpSessionSecurityContextRepository`. The browser keeps the `JSESSIONID` cookie.
+   `HttpSessionSecurityContextRepository`. A blank username or an empty password answers 401 without calling the
+   `AuthenticationManager`; wrong credentials answer 401 `{"success": false, "message": "Invalid username or password"}`.
+   If a session already exists, login first removes every attribute of it (assessment, generation job, focus log) and
+   then calls `changeSessionId()`, so a planted session id is worthless and the next user on a shared browser does not
+   inherit the previous one's assessment. The browser keeps the `JSESSIONID` cookie.
 3. `LoginComponent` stores `authenticated=true` and `username` in `localStorage`. The router guard in `index.html`
    uses only this flag; the server is the real check.
 4. Any API call that returns 401 (`HttpStatusEntryPoint`) makes the page clear `localStorage` and go to `/login`.
@@ -203,7 +212,11 @@ Rules, all enforced on the server in `AssessmentController`:
    one call (temperature 0, answer cut at `MAX_ANSWER_CHARS` = 12000) gets the question, its items (each planted
    issue, or each rubric point with its weight) and the answer, and returns exactly one `{note, verdict}` per item
    (`COVERED` / `PARTIAL` / `MISSED`) and overall feedback. The prompt tells the model to treat the answer as data
-   and ignore instructions written in it. The graded items are stored as JSON in `details_json`.
+   and ignore instructions written in it. The answer sits between delimiters with a per-call random token
+   (`GradingService.randomToken`: 8 random bytes in hex): `<answer-TOKEN>` and, for the code review, `<code-TOKEN>`.
+   `GradingService.neutralize` turns any `<answer` or `<code` tag in the candidate's text into `&lt;answer` /
+   `&lt;code` and replaces the token itself with `[removed]`, so the answer cannot close the block and write its own
+   instructions. The graded items are stored as JSON in `details_json`.
 4. Older results have `CODING` / `SECOND_CODING` (and some `CLASSIC`) evaluations; they are shown with their old
    scores and never graded again.
 5. Scores are computed by `GradingScores.open`, never by the model: weighted coverage, a covered item counts its full
@@ -218,6 +231,67 @@ Rules, all enforced on the server in `AssessmentController`:
    `PENDING`; "See what was expected" on the result page opens them.
 7. On startup `GradingCleanup` marks every remaining `PENDING` evaluation `FAILED` (grading lives in memory and a
    restart interrupts it).
+8. Once a part is graded (`DONE` or `FAILED`) the result page can open the result panel (`ResultPanel.js`):
+   `GET /api/assessment/results/{id}/review/{key}` (`key` `review` or `design`) returns that part's question, the
+   candidate's own answer and every planted issue or rubric point with verdict, note, weight, earned share
+   (`GradingScores.share`) and, for the code review, the line of the code where the issue's `location` first appears
+   (`ReviewViews.line`, a whole-identifier match). It reads only what is already stored on `answer_evaluations`
+   (`problem_json`, `details_json`, `answer`), never the session; no new columns. Older rows without a stored question
+   give `available: false`. 404 for another user's result, an unknown key or a result without that part, 409 while
+   the part is `PENDING`. Plan: `docs/result-panel-plan.md`.
+
+### 4.5 Learn from Mistakes
+
+`GET /api/learning` returns a `LearningOverview` built by `LearningService.overview` from all of the user's
+`QuestionAttempt`s (one JPQL query): totals, and per topic the attempts, correct count, percentage and a status
+(`STRONG` >= 80 %, `PRACTICE` >= 50 %, else `FOCUS`) with a canned feedback line, weakest topic first, plus a
+summary sentence. It deliberately contains no question texts or correct answers. Only multiple-choice questions
+count; the review and design grades are not part of it. Used by `LearningComponent` (`/learn`) and the feedback block
+of `DashboardComponent`.
+
+### 4.5a Results history
+
+Two reads in `LearningController`, both `Cache-Control: no-store`, both for the signed-in user only:
+
+1. `GET /api/learning/results`: `LearningService.results` reads the ids of the user's newest 100 results
+   (`AssessmentResultRepository.findNewestIdsForUser`, `MAX_RESULTS`; ids first, because a limit on a fetch join would
+   run in memory), loads those results with their evaluations (`findAllWithEvaluationsByIdIn`), keeps the id order
+   (newest first) and maps each to a `ResultSummary` (points per part, `totalPoints` null until graded, `maxPoints`,
+   `timeUsed`; no question text). A result with no evaluation rows, or only the unscored `CLASSIC` one, has `parts`
+   `[]`, 4 points per question, `maxPoints` = the multiple-choice maximum and `totalPoints` null
+   (`AssessmentPoints.hasGradedAnswers`).
+2. `GET /api/learning/results/{id}`: `LearningService.result` finds the result and keeps it only if it belongs to the
+   caller, so an unknown id and another user's id both answer 404 with no body. The `ResultDetail` is the summary plus
+   `questions[]` (`number, topic, scenario, code, question, options, yourAnswer, correctAnswer, correct, explanation`).
+   `options` comes from `question_attempts.options_json`; it is null for rows saved before 2026-12-22 and for text that
+   is not a JSON array of strings (the parser never throws).
+3. The review and design details are not repeated there: the page opens the existing result panel
+   (`GET /api/assessment/results/{id}/review/{key}`) and, while a part is `PENDING`, polls
+   `GET /api/assessment/results/{id}/evaluation` (4.4).
+
+`LearningService.record` writes `options_json` (all four options in the order shown) for every new attempt. The pages are
+`/results` (`ResultsHistoryComponent`, table of past assessments) and `/results/:id` (`ResultDetailComponent`).
+
+### 4.5b Progress (trends)
+
+`GET /api/learning/trends` (`LearningController`, `no-store`, signed-in user only) calls `LearningService.trends`, which
+runs three queries that select only the columns needed (no answer, feedback or question text):
+`AssessmentResultRepository.findTrendRowsForUser` (oldest first), `findTrendEvaluationsForUser` (type, status, score) and
+`QuestionAttemptRepository.findTrendRowsForUser` (result id, topic, correct). The pure, package-private `Trends.build`
+turns them into a `TrendsView`:
+
+1. `assessments`: the last 30 results, oldest first. Each point rebuilds a light `AssessmentResult` from the rows so that
+   `AssessmentPoints` decides the weights of every generation of assessment in one place. `reviewPoints`,
+   `designPoints` and `totalPoints` are null while pending or failed; for results from before the code review and
+   design questions they are null too (and so is `totalPoints` for a result without graded rows).
+2. `averageSeconds`: mean per section over those 30 points, ignoring null values; null when no point has the value.
+3. `topics`: built from the attempts of all of the user's results, not only the last 30. Weakest first (accuracy
+   ascending, then attempts descending, then name). `series` is the running accuracy after each assessment that
+   contained the topic. A topic with 8 or more attempts gets `recentAccuracy` (last 5 attempts) and `earlierAccuracy`
+   (the ones before) and a `trend`: `UP` when recent minus earlier is at least 15 percentage points, `DOWN` at -15 or
+   less, else `FLAT`; with fewer than 8 attempts both are null and the trend is `NONE`.
+
+The page is `/progress` (`ProgressComponent`, 7).
 
 ### 4.6 Question bank generation
 
@@ -234,14 +308,105 @@ is dropped), a usage-limit error, targets reached, `max-consecutive-failures` fa
 0, so candidates go first. Without any usage figure Start needs `acknowledgeNoGauge`. The Settings page polls
 `GET /api/bank/generation` (3 s while active) and `GET /api/bank/stats`.
 
-### 4.5 Learn from Mistakes
+### 4.7 Practice mode (step 2c)
 
-`GET /api/learning` returns a `LearningOverview` built by `LearningService.overview` from all of the user's
-`QuestionAttempt`s (one JPQL query): totals, and per topic the attempts, correct count, percentage and a status
-(`STRONG` >= 80 %, `PRACTICE` >= 50 %, else `FOCUS`) with a canned feedback line, weakest topic first, plus a
-summary sentence. It deliberately contains no question texts or correct answers. Only multiple-choice questions
-count; the review and design grades are not part of it. Used by `LearningComponent` (`/learn`) and the feedback block
-of `DashboardComponent`.
+Page `/practice` (`PracticeComponent`, 7) reads `GET /api/bank/stats` for the number of questions per level and topic,
+then `POST /api/practice/start` `{level, topics, count}`. No model call is made.
+
+1. `PracticeController.start` answers 409 `{message}` when the HTTP session still holds an assessment
+   (`AssessmentController.SESSION_KEY`; submit and end remove it).
+2. `PracticeService.start` first checks the level (400), `count` (null means 10; 1 to 20, else 400) and `topics`
+   (missing or empty means all 14; names matched to `AssessmentSchema.TOPICS` ignoring case; an unknown name or more
+   names than topics: 400; duplicates dropped). Only then it counts the start in the user's rolling hour
+   (`practice.max-starts-per-hour`, default 30, kept in memory by a `StartLimiter`; over the limit: 429 `{message}`), so
+   a bad request does not use a start. A valid start that finds no question (step 4) is still counted.
+3. `PracticeBank.pick` loads the light `McRef` rows of the level and topics that are not retired
+   (`practiceRefs`) and the user's servings of type `MC` and `MCP` (`servedCounts`). `PracticeSelection.select` orders
+   each topic's questions unseen first, then least served first, ties random; the topics then take turns in random
+   order until `count` questions are chosen. `BankQuestionSource.toMultipleChoice` shuffles the options.
+4. Nothing picked: 401 when the user row cannot be found (`UnknownUserException`), else 409 `{message, code: "EMPTY"}`.
+   Fewer than `count` picked: the session is shorter, `shortfall` is true and `message` says how many exist.
+5. The server keeps a `QuizSession` (random id, the user's name, source `PRACTICE`, level, items with the bank id, the
+   correct index, the explanation and the option count) in the HTTP session and returns a `QuizView`:
+   `{sessionId, source, level, requested, served, shortfall, message, questions[{number, topic, scenario, code, question,
+   options}]}`. A new start replaces the old session.
+6. `POST /api/practice/answer` `{sessionId, number, answer}` (answer = index of the shown option): the session must
+   belong to the user and have that id, else 409 "This practice session was replaced..."; an unknown number or an answer
+   outside the options: 400; a session of source `REVIEW` is also refused with the "replaced" 409. The first answer of a
+   question is recorded under the session's lock (`QuizSession.record`), `PracticeBank.markPracticed` upserts the `MCP`
+   serving once (a failure is logged and ignored) and the reply is `{number, correct, correctOptionIndex, explanation,
+   answeredCount, totalCount}`. The answer is idempotent: a repeated POST for a question that was answered (for example
+   a retry after a lost reply) returns 200 with the first result, ignores the new `answer` and writes nothing again.
+   An unreadable body gets 400 "The answer could not be read."; an unreadable start body gets 400 "The request is not
+   valid. Check the level, topics and count."
+
+`QuizRunner` shows one question at a time, calls the answer endpoint, shows the explanation and ends with a summary
+(score, topics answered wrongly). Nothing about a practice session is saved as a result or an attempt, so it does not
+change points, trends or Learn from Mistakes. `BankServing.PRACTICE` ("MCP") is read only by practice, so practising
+does not count as "seen" in assessments (they read only `MC`).
+
+### 4.8 Review of mistakes, spaced repetition (step 2d)
+
+Page `/review` (`ReviewComponent`, 7) reads `GET /api/review/summary` and starts a session with `POST /api/review/start`
+`{count}`. The navbar link and the dashboard card read the same summary for the number due. No model call is made.
+
+**Writing the schedule.** `LearningService.record` saves a submitted assessment and then registers an `afterCommit`
+callback (run at once if no transaction is active). The callback calls `ReviewScheduler.afterRecord(user, saved)`, so a
+failure there is only logged (ids and the exception class, never question text) and the saved result is never lost or
+rolled back; the items of that submit are then simply missing. For each saved attempt that has an `options_json`
+(older attempts never create items):
+
+1. The question's identity is `QuestionFingerprint.of(scenario, code, question)`: SHA-256 of the three texts, lower case
+   and with white space collapsed. It is the same formula as the bank's content hash (a test in the bank package
+   compares the two).
+2. A wrong or unanswered question creates the item `(user, hash)` in box 1, due after 1 day, or, if the item exists,
+   sends it back to box 1 and points `attempt_id` at the newest attempt (`times_wrong` + 1).
+3. A correct question moves an existing item one box up (`times_correct` + 1); with no item nothing is created.
+4. Every write runs in its own `REQUIRES_NEW` transaction. A unique-key clash (`DataIntegrityViolationException`) or an
+   optimistic-lock failure (`ObjectOptimisticLockingFailureException`, from the `@Version` column) is retried once in a
+   fresh transaction against the row that exists then. A failing attempt does not stop the others.
+
+**The Leitner schedule** (`Leitner`, pure, with the injected `Clock`): five boxes, gaps of 1, 3, 7, 14 and 30 days.
+
+| Box | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Days until due after reaching it | 1 | 3 | 7 | 14 | 30 |
+
+A correct answer moves a question one box up (box 5 stays in box 5 and is due after 30 days again); a wrong or
+unanswered one goes back to box 1. Nothing is removed, so a learned question comes back every 30 days.
+
+**Starting a session.** `POST /api/review/start` takes an optional body `{count}` (a missing body or null means 10; 1 to
+20, else 400).
+
+1. 409 `{message}` when the HTTP session still holds an assessment (as in practice).
+2. The count is checked first, then the user is looked up (401 through `UnknownUserException` if gone), then the start
+   is counted in a rolling hour (`review.max-starts-per-hour`, default 30; 429), so a bad count does not use a start.
+3. `ReviewItemRepository.findDue` reads the user's due items (`due_at <= now`), longest waiting first, at most 40
+   (twice the largest count, so a few unusable snapshots do not shorten the session).
+4. The snapshots come from `QuestionAttemptRepository.findByIdsForUser` (only the user's own attempts). A question is
+   rebuilt from its `options_json` and `correct_answer`; the options are shuffled again. A snapshot that is missing, has
+   no option list, does not hold exactly 4 distinct options or does not contain the correct answer is skipped, logged
+   by item id, and the item is pushed 365 days ahead (`ReviewScheduler.postponeUnusable`) so it stops counting as due.
+   A new miss of the same question brings it back.
+5. Nothing usable: 409 `{message, code: "NOTHING_DUE"}`. Fewer than `count`: the session is shorter, `shortfall` is true
+   and `message` says how many are due.
+6. The server keeps a `QuizSession` of source `REVIEW` (items with the correct index, explanation and the review item
+   id) under the shared `quizSession` attribute, so it replaces any practice session, and returns the `QuizView` of
+   practice with `level` null and no key.
+
+**Answering.** `POST /api/review/answer` `{sessionId, number, answer}`: the session must be the user's, of source
+`REVIEW` and with that id, else 409 "This review session was replaced. Start a new one."; unknown number or an index
+outside the options: 400. The first answer of a question is recorded under the session's lock and `ReviewScheduler.
+afterReviewAnswer` moves the item: `ReviewItem.reviewed` does nothing when `due_at` is still in the future (another
+session answered it a moment ago, so one question cannot advance twice); a correct answer moves it up, a wrong one sends
+it to box 1 and counts the miss. The reply is `{number, correct, correctOptionIndex, explanation, answeredCount,
+totalCount, box, nextDueAt}`. A repeated POST gets the first result with the same box and date. If the schedule update
+failed the first time, the repeat tries it again (keyed on "no schedule outcome yet"); a failure never hides the answer
+result. If the item is gone, `box` and `nextDueAt` are null. A review answer changes only `review_items`: no attempt,
+result or serving is written.
+
+**Summary.** `GET /api/review/summary` returns `{dueCount, totalCount, nextDueAt, boxes[5]}` (items per box 1 to 5;
+`nextDueAt` is the earliest future due time, null if none).
 
 ## 5. REST API
 
@@ -250,9 +415,8 @@ CSRF is disabled for `/api/**`.
 
 | Method | Path | Purpose | Auth |
 |---|---|---|---|
-| POST | `/api/auth/register` | Create a user. Body `{username, password, confirmPassword}`. | Public |
-| POST | `/api/auth/login` | Sign in, store the security context in the session. | Public |
-| GET | `/api/auth/user` | Current user `{authenticated, username}`. Not used by the frontend today. | Public |
+| POST | `/api/auth/register` | Create a user. Body `{username, password, confirmPassword}`. 400 `{success: false, message}` for invalid input (rules in 4.1), mismatched passwords or a taken name. | Public |
+| POST | `/api/auth/login` | Sign in, store the security context in the session. 401 `{success: false, message}` for blank fields or wrong credentials. Clears the old session's attributes and changes the session id. | Public |
 | POST | `/api/auth/logout` | Invalidate the session. | Public |
 | GET | `/api/settings` | The signed-in user's settings, `{timedAssessments}`. | Signed in |
 | PUT | `/api/settings` | Save `{timedAssessments}`; returns the saved settings. Applies to assessments started afterwards. | Signed in |
@@ -267,13 +431,22 @@ CSRF is disabled for `/api/**`.
 | POST | `/api/assessment/end` | `{assessmentId, section, multipleChoiceAnswers, reviewAnswer, designAnswer}` after the candidate left the page a second time: takes the current section's answers (counted only within `GRACE` of that leave), leaves the sections not reached unanswered, and finishes as `submit` does, with `endedByLeaving: true`. 409 before the second leave or on state conflicts; `advance` is refused after it. | Signed in |
 | POST | `/api/assessment/focus` | `{assessmentId, state: "left" | "back"}`: the candidate left the page or came back. 204; 409 if no such active assessment; 400 for an unknown state. | Signed in |
 | GET | `/api/assessment/results/{id}/evaluation` | `EvaluationView {parts, totalPoints}`: per answer `{key (review, design; coding, coding2, classic in older results), status, score, points, maxPoints, feedback, question, items}`; `question` and `items` (`GradedItem`) only once graded; `totalPoints` out of 100 once both are graded. `Cache-Control: no-store`. 404 if missing or not the user's. | Signed in, owner only |
-| GET | `/api/learning` | Topic overview for Learn from Mistakes. | Signed in |
+| GET | `/api/assessment/results/{id}/review/{key}` | `ReviewView` of one graded part (`key` `review` or `design`): `{key, status, available, title, context, scenario, code, requirements, answer, feedback, score, points, maxPoints, items[{label, category, location, line, text, fix, weight, earned, verdict, note}]}`. Used by the result panel. `Cache-Control: no-store`. 404 (no body) if missing, not the user's, unknown key or no such part; 409 `{message}` while that part is `PENDING`. | Signed in, owner only |
+| GET | `/api/learning` | Topic overview for Learn from Mistakes. `Cache-Control: no-store` (since 2026-12-22). | Signed in |
+| GET | `/api/learning/results` | Past assessments, newest first: `[ResultSummary {id, level, levelLabel, completedAt, correctCount, totalCount, multipleChoicePoints, multipleChoiceMaxPoints, parts[{key, status, points, maxPoints}], totalPoints, maxPoints, timeUsed}]`. At most the newest 100 results. `parts[].key` is `review`, `design` (`coding`, `coding2` in older results; `[]` for a result with no graded rows, then `maxPoints` is the multiple-choice maximum); `points` and `totalPoints` are null until graded; `[]` for a new user. No question text. `Cache-Control: no-store`. | Signed in |
+| GET | `/api/learning/results/{id}` | `ResultDetail`: the summary fields plus `questions[{number, topic, scenario, code, question, options, yourAnswer, correctAnswer, correct, explanation}]` (answer key included: the result is submitted). `options` is null for old rows. `Cache-Control: no-store`. 404 (no body) if unknown or not the user's. | Signed in, owner only |
+| GET | `/api/learning/trends` | `TrendsView {assessments[], averageSeconds, topics[]}`. `assessments`: the last 30 results, oldest first, each `{resultId, completedAt, level, mcCorrect, mcTotal, mcPoints, reviewPoints, designPoints, totalPoints, seconds {multipleChoice, codeReview, design}}`; the review, design and total points and each seconds value are null where not graded or not recorded. `averageSeconds`: mean per section over those, null when none. `topics`: every topic with an attempt, weakest first, each `{topic, attempts, accuracy, earlierAccuracy, recentAccuracy, trend (UP, DOWN, FLAT, NONE), series[{resultId, percent}]}`; `earlierAccuracy` and `recentAccuracy` are null when `trend` is `NONE` (fewer than 8 attempts). Empty lists for a new user. No question or answer text. `Cache-Control: no-store`. | Signed in |
 | GET | `/api/bank/stats` | Counts of the question bank per level, group and topic (no question text). | Signed in |
 | GET | `/api/bank/generation` | `BankGenerationStatus`: state `IDLE\|RUNNING\|STOPPING\|STOPPED\|COMPLETED\|FAILED`, phase, stop reason and message, options, run counters, last error, `usage` (source `CLI\|ESTIMATE\|NONE`, threshold, per-window percent and reset time). | Signed in |
 | POST | `/api/bank/generation` | Start the generator `{levels, targetMcPerLevel, acknowledgeNoGauge}`. 202 status; errors `{message, code, resetsAt?}`: 400 `NO_LEVEL`/`UNKNOWN_LEVEL`/`BAD_TARGET`, 403 `DISABLED`, 409 `ALREADY_RUNNING`/`REVIEW_DISABLED`/`USAGE_THRESHOLD`/`NO_GAUGE`, 502 claude missing. | Signed in (any user) |
 | DELETE | `/api/bank/generation` | Stop: 202 with state `STOPPING`, or 200 with the current status when nothing runs. | Signed in |
+| POST | `/api/practice/start` | Start a practice session. Body `{level, topics, count}`: `level` junior, mid or senior; `topics` a list of topic names (missing or empty = all 14); `count` 1 to 20 (missing = 10). Reply `QuizView {sessionId, source, level, requested, served, shortfall, message, questions[{number, topic, scenario, code, question, options}]}`; no correct index, explanation or bank id. `shortfall` is true and `message` set when fewer than `count` questions exist. `Cache-Control: no-store`. Errors `{message}`: 400 bad level, count, topics or body; 401 unknown user; 409 an assessment is running, or `{message, code: "EMPTY"}` when the bank has no question for the level and topics; 429 more than `practice.max-starts-per-hour` starts in the last hour. A bad request does not use a start; an empty-bank start does. | Signed in |
+| POST | `/api/practice/answer` | Check one answer. Body `{sessionId, number, answer}` (`number` from 1, `answer` the index in the shown options). Reply `{number, correct, correctOptionIndex, explanation, answeredCount, totalCount}`: the key of that question only. `Cache-Control: no-store`. Errors `{message}`: 400 missing field, unknown number, an index outside the options or an unreadable body ("The answer could not be read."); 409 no session, another user's, another id or a review session ("This practice session was replaced..."). Idempotent: a repeat for an answered question returns 200 with the first result (the new `answer` is ignored). | Signed in |
+| GET | `/api/review/summary` | `ReviewSummary {dueCount, totalCount, nextDueAt, boxes}`: questions due now, questions in the schedule, the earliest future due time (null if none) and a list of 5 counts (box 1 to 5). All zeros for a user without mistakes. `Cache-Control: no-store`. | Signed in |
+| POST | `/api/review/start` | Start a review session of due questions. Optional body `{count}` (missing or null = 10; 1 to 20). Reply: the `QuizView` of practice with `source` `REVIEW`, `level` null, `requested` = count, `served`, `shortfall`, `message` ("Only N questions are due for review." when short) and `questions[{number, topic, scenario, code, question, options}]` with the options shuffled again; no key, explanation or item id. `Cache-Control: no-store`. Errors `{message}`: 400 count outside 1 to 20 or an unreadable body ("The request is not valid. Check the number of questions."); 401 unknown user; 409 an assessment is running, or `{message, code: "NOTHING_DUE"}` when no usable question is due; 429 more than `review.max-starts-per-hour` starts in the last hour. A bad count does not use a start. Replaces the session's practice or review session. | Signed in |
+| POST | `/api/review/answer` | Check one review answer and reschedule its question. Body `{sessionId, number, answer}`. Reply `{number, correct, correctOptionIndex, explanation, answeredCount, totalCount, box, nextDueAt}`: the key of that question only, and the box and due time the schedule gave it (null if its item is gone). `Cache-Control: no-store`. Errors `{message}`: 400 missing field, unknown number, an index outside the options or an unreadable body ("The answer could not be read."); 409 no session, another user's, another id or a practice session ("This review session was replaced. Start a new one."). Idempotent: a repeat returns the first result and never moves the schedule twice. | Signed in |
 
-Page URLs (`/login`, `/register`, `/dashboard`, `/settings`, `/learn`, `/interview/**`) are forwarded to
+Page URLs (`/login`, `/register`, `/dashboard`, `/settings`, `/learn`, `/interview/**`, `/results/**`, `/progress`, `/practice`, `/review`) are forwarded to
 `index.html` by `SpaController` and are public, as are `/`, `/index.html`, `/css/**`, `/js/**`.
 
 ## 6. Data model
@@ -286,12 +459,14 @@ on both H2 and PostgreSQL.
 |---|---|---|
 | `User` (`users`) | `username` (unique, 50), `password` (BCrypt hash), `role` (default `USER`), `timedAssessments` (nullable; null means timed) | One user has many `AssessmentResult`s (no back-reference collection). |
 | `AssessmentResult` (`assessment_results`) | `seniority`, `correctCount`, `totalCount`, `completedAt`, `multipleChoiceSeconds`, `codeReviewSeconds`, `designSeconds` (nullable; `codingSeconds` and `secondCodingSeconds` only in rows from before 2026-12-21), `classicAnswer` (only in rows from before 2026-12-13), `timesLeft`, `secondsAway` (leaving the page; null in older rows) | Many-to-one `user`; one-to-many `attempts` (ordered by `questionNumber`) and `evaluations`, both cascade-all with orphan removal. |
-| `QuestionAttempt` (`question_attempts`, index on `topic`) | `questionNumber`, `topic`, `scenario`, `code`, `question`, `yourAnswer`, `correctAnswer` (as text, since options are shuffled), `correct`, `explanation` | Many-to-one `result`. |
+| `QuestionAttempt` (`question_attempts`, index on `topic`) | `questionNumber`, `topic`, `scenario`, `code`, `question`, `yourAnswer`, `correctAnswer` (as text, since options are shuffled), `correct`, `explanation`, `optionsJson` (column `options_json`, TEXT, nullable: all four options in the order shown, a JSON array of strings; null in rows saved before 2026-12-22) | Many-to-one `result`. |
 | `AnswerEvaluation` (`answer_evaluations`) | `type` (`CODE_REVIEW`/`DESIGN`; `CODING`/`SECOND_CODING`/`CLASSIC` in older rows), `answer`, `status` (`PENDING`/`DONE`/`FAILED`), `score` 0-100, `feedback`, `gradedAt`, `problemJson` (the question, with its planted issues or rubric), `detailsJson` (TEXT: the graded items); older columns kept for old rows: `testsPassed`, `testsTotal`, `qualityScore`, `referenceSolution`, `solutionVerified` | Many-to-one `result`; one `CODE_REVIEW` and one `DESIGN` per result (older results: one or two coding answers, some also a `CLASSIC`). |
+| `ReviewItem` (`review_items`, since step 2d) | `contentHash` (column `content_hash`, 64, the `QuestionFingerprint`), `attemptId` (column `attempt_id`, the newest attempt of the question; **no foreign key**, a missing row is skipped), `leitnerBox` (1 to 5), `dueAt`, `lastReviewedAt` (nullable), `timesCorrect`, `timesWrong`, `createdAt`, `version` (`@Version`, column `version`, `bigint default 0`, so rows from before the column hold 0, never null) | Many-to-one `user` (FK `fk_review_items_user` to `users`); unique key `uk_review_items_user_hash` on (`user_id`, `content_hash`): one item per user and question text; index `idx_review_items_user_due` on (`user_id`, `due_at`). |
 
 ```
 users 1---* assessment_results 1---* question_attempts
                                1---2 answer_evaluations
+users 1---* review_items   (attempt_id points at a question_attempts row, no foreign key)
 ```
 
 Question bank (not in the diagram): `bank_mc_questions` (level, group, topic, kind, content hash unique, `retired`,
@@ -301,7 +476,7 @@ retired at every start. Both have a `seniority` enum column in `EnumCheckConstra
 
 `bank_servings` (`BankServing`): `user_id` (FK `users`), `question_type` (`MC`; `CODING` in older rows), `question_id` (no FK: bank rows
 are retired, not deleted), `first_served_at`, `last_served_at`, `times_served`; unique (user, type, question); written
-at `POST /api/assessment/start`, one row per user and question.
+at `POST /api/assessment/start`, one row per user and question. Since step 2c a second type `MCP` (`BankServing.PRACTICE`) marks a question the user answered in practice: it is written only after an answer, once per user and question (`times_served` counts the repeats), and only practice reads it. Assessments read only `MC`, so practising never makes a question "seen" there. No schema change: the type is a string column.
 
 Not persisted: the in-progress assessment (HTTP session only).
 
@@ -316,9 +491,15 @@ Not persisted: the in-progress assessment (HTTP session only).
   - `LearningComponent.js`: `TOPIC_STATUS_LABELS` (used by `DashboardComponent`).
   - `AssessmentComponent.js`: polling and timer constants, `formatSeconds()`.
   - `AssessmentComponent.js` also holds the local `GradingItems` component (graded items with their verdicts).
+  - `ResultPanel.js`: the modal of the result page (`<result-panel>`, global `ResultPanel`, `PANEL_VERDICTS`); loaded before `AssessmentComponent.js`, which registers it. The page keeps the loaded parts per result and resets them when polling restarts.
+  - `ProgressComponent.js`: `formatDuration()` ("15 min 20 s") and the `PROGRESS_*` constants; reads `formatResultDate()` from `ResultsHistoryComponent.js`. Charts are hand-written inline SVG and CSS bars (no library); each has a `<details>` with a real table.
+  - `QuizRunner.js` (component `QuizRunner`; props `session`, `answerUrl`, `againLabel`, `backLabel`; events `done`, `again`, `back`) reads `OPTION_LETTERS`, `OPTION_KEYS` and `isTextTarget` from `AssessmentComponent.js` when it runs. It defines two constants, `QUIZ_SESSION_REPLACED` ("This practice session was replaced") and `QUIZ_REVIEW_SESSION_REPLACED` ("This review session was replaced"), the starts of the server's 409 texts, to show "Start again" after a replaced session. Practice (`/api/practice/answer`) and review (`/api/review/answer`) both use it.
+  - `ReviewComponent.js` (global `ReviewComponent`, route `/review`): `REVIEW_COUNT` (10); shows the summary (due, total, next due time, questions per box 1 to 5), a start button and a `QuizRunner` with `answer-url="/api/review/answer"`; reads `formatResultDate()` from `ResultsHistoryComponent.js`. All text is shown with `{{ }}`.
+  - `PracticeComponent.js`: `PRACTICE_TOPICS` (a hardcoded copy of `AssessmentSchema.TOPICS`, same names and order; keep both in sync), `PRACTICE_COUNTS` (5, 10, 15, 20) and `PRACTICE_DEFAULT_COUNT`; reads `SENIORITY_LEVELS` from `SeniorityComponent.js`.
+  - `ResultsHistoryComponent.js`: `RESULT_PART_LABELS`, `formatResultDate()`, `resultPartText()` (used by `ResultDetailComponent`). `ResultDetailComponent.js` reads `OPTION_LETTERS`, `formatSeconds()` and `GRADING_POLL_INTERVAL_MS` / `GRADING_POLL_TIMEOUT_MS` from `AssessmentComponent.js`, and uses `ResultPanel`.
 - **Script load order matters** (current order): `AppNavbar`, `LoginComponent`, `RegisterComponent`,
-  `LearningComponent`, `DashboardComponent`, `SeniorityComponent`, `AssessmentComponent`,
-  `AssessmentSettings` (also defines the global `loadUserSettings()`, loaded before `SeniorityComponent`), `GenerationSettings`, `SettingsComponent` (Settings embeds `AssessmentSettings` and `GenerationSettings`; no new route). `AppNavbar` must precede every page that uses it;, and a file defining a global must precede its
+  `LearningComponent`, `DashboardComponent`, `SeniorityComponent`, `ResultPanel`, `AssessmentComponent`,
+  `ResultsHistoryComponent`, `ResultDetailComponent` (both after `AssessmentComponent`, whose globals they read), `ProgressComponent` (after `ResultsHistoryComponent`, whose `formatResultDate` it reads), `QuizRunner` (after `AssessmentComponent`, whose globals it reads), `PracticeComponent` (after `QuizRunner` and `SeniorityComponent`), `ReviewComponent` (after `QuizRunner` and `ResultsHistoryComponent`), `AssessmentSettings` (also defines the global `loadUserSettings()`, loaded before `SeniorityComponent`), `GenerationSettings`, `SettingsComponent` (Settings embeds `AssessmentSettings` and `GenerationSettings`; no new route). `AppNavbar` must precede every page that uses it;, and a file defining a global must precede its
   users when the global is read at load time.
 - **Keyboard and screen readers.** The review and design answers are plain textareas (Tab moves focus as usual).
   `AssessmentComponent` adds one `keydown`
@@ -327,8 +508,13 @@ Not persisted: the in-progress assessment (HTTP session only).
   single visually hidden `aria-live="assertive"` region rendered for the whole page. Level cards are native radio
   inputs in a `fieldset`. The `.sr-only` class in `style.css` hides content visually only.
 - **Routing.** `createWebHistory`. Routes: `/` -> `/dashboard`, `/login`, `/register`, `/dashboard`,
-  `/interview/seniority`, `/interview/assessment` (query `level`), `/settings`, `/learn`. `meta.requiresAuth`
-  plus the `localStorage` guard.
+  `/interview/seniority`, `/interview/assessment` (query `level`), `/settings`, `/learn`, `/results`
+  (`ResultsHistory`), `/results/:id` (`ResultDetail`), `/progress` (`Progress`), `/practice` (`Practice`), `/review` (`Review`). `meta.requiresAuth` plus the `localStorage` guard.
+  `/review` is forwarded by `SpaController` and allowed in `SecurityConfig` like the other page URLs. `AppNavbar` is a `<header>` with
+  an inner `<nav aria-label="Main">` holding the links Dashboard, Practice, Review, Results, Progress, Learn; the Review link
+  shows "(N)" when `GET /api/review/summary` says N questions are due (read when the bar is created; a failed request leaves the link without a number, and the
+  screen-reader label is "Review, N due"). The dashboard has "Practice", "Review mistakes" (with a "N due" badge from the same endpoint), "Results
+  History" and "Your Progress" cards.
 - **A new page touches three places** (besides its component file and its `<script>` tag in `index.html`):
   1. the route in `index.html`;
   2. the path list in `SpaController` (so a refresh serves `index.html`);
@@ -340,8 +526,33 @@ Not persisted: the in-progress assessment (HTTP session only).
   sent before grading: the planted issues of the code review and the design rubric. `AssessmentView`,
   `CodeReviewView`, `DesignView`, `EvaluationView` and `LearningOverview` are the filtered shapes. Snippet runs use an
   empty environment so they cannot read secrets such as `ANTHROPIC_API_KEY`.
-- **The answer key** of the review and design is sent only by `GET .../evaluation`, after that part is graded and to
+- **The answer key** of the review and design is sent only by `GET .../evaluation` and `GET .../review/{key}`, after that part is graded and to
   the owner; never in `AssessmentView` or any endpoint that works during an assessment.
+- **Results history and progress reads** (`GET /api/learning/results`, `/results/{id}` and `/trends`) send `Cache-Control: no-store`, require sign-in, and answer 404 with no body for an unknown id or another user's result. They hold the answer key only of results that are saved, so submitted. `GET /api/learning` stays free of question text, and so does `/trends` (the progress queries select only the columns they need).
+- **Practice mode** (`/api/practice/**`, 4.7): the correct index and the explanation of a question go to the browser
+  only in the reply to the answer of that very question, so a user cannot read the key before answering.
+  `QuizView` carries no key, explanation or bank id. Only the first answer of a question counts (record under the
+  session's lock, so two parallel requests agree on one result); a repeat gets that first result again with 200 and
+  changes nothing. The session sits in the HTTP session and names its user;
+  an answer is refused (409) when the session is missing, belongs to another user or has another id, and login clears
+  the old session's attributes, so a session never carries over to another user. Start and answer replies are
+  `no-store`. A start answers 409 while an assessment is running in the same HTTP session, so practice cannot be used
+  to meet the assessment's questions first (the same bank rows). Starts are limited per user to
+  `practice.max-starts-per-hour` (default 30, 429), counted in memory. Topic names in a request are matched to the
+  fixed list and shortened in error messages (40 characters, control characters removed). Answers per day are not
+  limited (section 10).
+- **Review mode** (`/api/review/**`, 4.8): same rules as practice, plus these. The correct index and the explanation
+  go out only in the reply to the answer of that question, never in the start reply (`QuizView` has no key and no
+  review item id). Everything is owner only: due items are read by user id, the snapshots by `findByIdsForUser` (the
+  user's own attempts), and an answer reschedules through `findByIdAndUserId`, so another user's id looks like a
+  missing item. The session is bound to the user and its id, and a session of the other source (practice) is refused
+  with 409. A repeated answer is idempotent and cannot move the schedule twice; an item that is no longer due is not
+  advanced (`ReviewItem.reviewed`), and the `@Version` column makes two writers of one row lose or retry instead of
+  both winning. The schedule is written after the result is committed, in its own transactions, so a failure never
+  loses an assessment result. Replies of summary, start and answer are `no-store`. A start answers 409 while an assessment
+  is running in the same HTTP session (the summary does not). Starts are limited per user to
+  `review.max-starts-per-hour` (default 30, 429), counted in memory in a separate limiter from practice. Logs name item
+  ids and exception classes only, never question text. Answers per day are not limited.
 - **Bank rows are never serialized.** Bank-built questions become `GeneratedAssessment` objects in the session, with answers
   and explanations server-side exactly as with live generation; `GenerationStatus` carries no ids or refs.
 - **Untrusted code** (the model's multiple-choice snippets; candidates no longer submit code) is screened by
@@ -350,6 +561,11 @@ Not persisted: the in-progress assessment (HTTP session only).
   `getMethod`, `invoke`, `newInstance`), and changes to JVM state. Unicode escapes are translated, comments and
   literals blanked, `::` treated like `.`. `SnippetProgram.build` screens the snippet before
   wrapping it. The guard is defence in depth, not isolation; only `DockerSandbox` isolates.
+- **Sign-in rules** (`AuthController`, `SecurityConfig`): validated registration (4.1); login clears every attribute of
+  an existing session and changes its id (the session is not invalidated, see the 2026-12-22 decision); CORS allows
+  only the origin `http://localhost:8090` (credentials allowed; methods GET, POST, PUT, DELETE, OPTIONS), the same
+  port as `server.port`; the session cookie is `SameSite=Lax`; CSRF is off for `/api/**`.
+- **Candidate text in grading prompts** is data: delimiters with a random per-call token and neutralised tags (4.4).
 - **Server is the source of truth** for anything that affects scoring: which section is open, time limits,
   deadlines, lateness, time used, scores. The browser only displays and auto-triggers.
 - **LLM constraints.** Only `LlmClient` calls the model, always by starting `claude -p` (see the 2026-12-18 CLI
@@ -377,7 +593,11 @@ Not persisted: the in-progress assessment (HTTP session only).
 
 | Setting | File | Value now | Notes |
 |---|---|---|---|
-| `spring.profiles.active` | `application.yaml` | `h2` | **Temporary.** Remove to use PostgreSQL. |
+| `spring.profiles.active` | `application.yaml` | `h2` | **Temporary.** Remove the line to use PostgreSQL; data in the H2 file is not migrated. |
+| `server.port` | `application.yaml` | `8090` | HTTP port. The CORS origin in `SecurityConfig` is fixed to `http://localhost:8090`, so change both together. |
+| `server.servlet.session.cookie.same-site` | `application.yaml` | `lax` | The session cookie is not sent with cross-site POSTs (stands in for CSRF tokens on `/api/**`). No `Secure` flag is set. |
+| `spring.web.resources.cache.cachecontrol` | `application.yaml` | `no-cache`, `must-revalidate` | Static files are revalidated on every load (no build step, no versioned URLs). |
+| `spring.jpa.show-sql` | `application.yaml` | `false` | SQL is not logged. |
 | `spring.datasource.*` | `application.yaml` | PostgreSQL on `localhost:5432` | Credentials are in the file (see Known issues). |
 | `spring.datasource.*`, `spring.jpa.properties.hibernate.dialect` | `application-h2.yaml` | H2 file DB `./data/interviewer`, `MODE=PostgreSQL`, H2 dialect | **Temporary**, with `runtimeOnly 'com.h2database:h2'` in `build.gradle`. |
 | `spring.jpa.hibernate.ddl-auto` | `application.yaml` | `update` | Schema managed by Hibernate. |
@@ -393,12 +613,16 @@ Not persisted: the in-progress assessment (HTTP session only).
 | `llm.usage.stream` | `application.yaml` | `auto` | `auto`: CLI runs with `stream-json --verbose` and usage is read from `rate_limit_event`; falls back to json once if no result arrives. `off`: json only. |
 | `llm.usage.windows`, `llm.usage.estimate-budget-usd-5h` | `application.yaml` | `five_hour,seven_day`, `0` | Windows that count; dollar budget for the labelled estimate (0 = none). |
 | `bank.generation.enabled`, `usage-threshold`, `hard-stop` | `application.yaml` | `true`, `0.90`, `0.95` | Switch (403 when off); soft stop between batches; hard stop that cancels the running call. |
-| `assessment.use-bank`, `assessment.bank.max-seen` | `application.yaml` | `true`, `3` | Build assessments from the question bank when it can supply all 12 questions; at most this many may be questions the candidate was already served (0 = never repeat). |
+| `assessment.use-bank`, `assessment.bank.max-seen` | `application.yaml` | `true`, `3` | Build assessments from the question bank (all of it, or whole multiple-choice groups); at most this many bank questions may be ones the candidate was already served (0 = never repeat). |
+| `assessment.review.enabled` | `application.yaml` | `true` | Blind review of the multiple-choice questions and the rewrites it triggers (about one more minute per assessment). The bank generator refuses to run when it is `false` (409 `REVIEW_DISABLED`). |
+| `practice.max-starts-per-hour` | `application.yaml` | env `PRACTICE_MAX_STARTS_PER_HOUR`, default 30 | Practice sessions one user may start in a rolling hour; more get 429. In memory, so a restart resets it. |
+| `review.max-starts-per-hour` | `application.yaml` | env `REVIEW_MAX_STARTS_PER_HOUR`, default 30 | Review sessions one user may start in a rolling hour; more get 429. Counted apart from practice, in memory, so a restart resets it. |
 | `bank.generation.max-consecutive-failures`, `backoff-initial`, `backoff-max` | `application.yaml` | `5`, `30s`, `5m` | Failed batches in a row that end the run; wait after a failure. |
+| `bank.generation.max-empty-batches` | `application.yaml` | `10` | Successful batches in a row that add no question (all rejected or duplicates) end the run. |
 
 Constants in code worth knowing: `AssessmentController.GRACE` (60 s), `AssessmentGenerator.groupTokens`
 (7000 / 6400 / 5000 for the story / code / concept calls), `multipleChoiceTokens` (rewrite call: 1000 + 1500 x
-questions), `MAX_CODE_REVIEW_TOKENS` (6000), `MAX_DESIGN_TOKENS` (3000), `GradingService.MAX_ANSWER_CHARS` (12000), `CodeRunner.DEFAULT_TIMEOUT` (4 s), grading queue size 20, frontend poll interval 5 s and
+questions), `MAX_CODE_REVIEW_TOKENS` (6000), `MAX_DESIGN_TOKENS` (3000), `GradingService.MAX_ANSWER_CHARS` (12000), `CodeRunner.DEFAULT_TIMEOUT` (4 s), grading queue size 20, `GenerationJobs.QUEUE_CAPACITY` (4 waiting generation jobs besides the running one), frontend poll interval 5 s and
 poll timeout 15 min.
 
 ## 10. Known issues and limits
@@ -408,7 +632,7 @@ poll timeout 15 min.
   stack, CPU, output and environment limits and the `SourceGuard` screen, but no file-system or network isolation;
   known guard gaps include file reads through less common APIs (`ZipFile`, `JarFile`) and writing through a
   variable passed to `PrintWriter`. On Windows the host cannot cap total process memory.
-- Temporary test-phase setting: the `h2` profile (currently commented out in `application.yaml`).
+- Temporary test-phase setting: the `h2` profile is active (`spring.profiles.active: h2` in `application.yaml`), so the app runs on the H2 file `./data/interviewer`. PostgreSQL has not been run with the current version, and nothing migrates H2 data into it.
 - In-progress assessments live in the in-memory HTTP session: a restart loses them, and the app cannot run as more
   than one instance without sticky or shared sessions.
 - Background grading is in memory; a restart marks unfinished grading `FAILED`, and it is not retried (the question is stored in `problem_json`, so a retry could be added).
@@ -439,10 +663,36 @@ poll timeout 15 min.
 - Database credentials are committed in `application.yaml`.
 - Vue and Vue Router load from unpkg by major version only (`vue@3`, `vue-router@4`), without pinning or integrity
   hashes, and need internet access.
-- No way back to a past result's graded items yet (there is no results history page). Grading by the model alone can
+- Results history (since 2026-12-22, `/results`): old attempts are not backfilled. Results saved before then have no `options_json`, so their questions show only your answer and the correct answer, and they cannot feed spaced repetition later. Results with the older coding layouts list `coding`/`coding2` parts in the Total cell; their coding answers have no detail panel. The list shows only the newest 100 results (`LearningService.MAX_RESULTS`); older ones are not reachable from the page. `GET /api/learning` (the overview) still loads all of the user's results with their evaluations, including the TEXT columns, just to compute totals. Grading by the model alone can
   be inconsistent between runs; its verdicts are per item and the score formula is fixed, which limits but does not
   remove that.
-- The README does not mention the H2 profile or the time limits yet.
+- Progress page (since 2026-12-22, `/progress`): the topic table and its trend use all of the user's attempts, while the points chart, the time bars and `averageSeconds` use only the last 30 assessments (the time bars show the last 10 of them). A topic trend needs 8 attempts and a change of 15 percentage points (`Trends.MIN_ATTEMPTS_FOR_TREND`, `TREND_POINTS`); with ten topics per assessment that is several assessments, so most topics show "Not enough data" at first. The chart scales review and design points to a share of 30 with the constant `PROGRESS_PART_MAX` in `ProgressComponent.js`, so the frontend repeats `AssessmentPoints.ANSWER_MAX` (hardcoded). It is harmless today because results from the older coding layouts have null `reviewPoints` and `designPoints` and are skipped on those two lines; if the weights change, the constant must change too. Points of different levels are drawn on one line (not filtered); the table shows the level.
+- The result panel is reachable from a past result (`/results/:id`, "Open details"). The panel's `line` is the first line mentioning the issue's `location`, a heuristic. The answer key sits in `problem_json` in plain text (readable by whoever reads the database). When review and design questions are stored in the bank (step 2), a question served again would reveal its key from an old result: `pickFull` must then exclude questions the user already has a result for.
+- Practice mode (since 2026-12-22, `/practice`):
+  - Only starts are limited (`practice.max-starts-per-hour`); there is no cap on answers per day. A session has at most 20 questions, so a signed-in user can still read the whole bank of a level by starting sessions (up to 30 x 20 questions an hour) and answering each one to see its key. Registration is open, so anyone can become such a user.
+  - The limit and the sessions are in memory: a restart resets the count and ends running practice sessions (the next answer gets 409 "replaced"). Several app instances would need shared sessions.
+  - A practised question can appear in a later assessment (assessments read only `MC` servings; practice is kept apart on purpose), so a candidate may already know its key. This is accepted. Questions seen in assessments or practice are served last in practice, not never.
+  - The topic list is duplicated in the frontend (`PRACTICE_TOPICS` in `PracticeComponent.js` repeats `AssessmentSchema.TOPICS`). A new topic needs both changed.
+  - The rate limit counts a start after the input is checked (a bad request is free), but a valid start that finds nothing (409 `EMPTY`) is counted.
+  - Practice results are not saved: no points, no trend, no entry in Learn from Mistakes, no history. Only the `MCP` serving remains.
+  - Checked by compiling and tests only; keyboard shortcuts, focus moves and the screen-reader text of `QuizRunner` and the form were not tried in a browser.
+- Review mode (since 2026-12-22, `/review`, 4.8):
+  - No backfill: attempts saved before `options_json` existed never create items, and an assessment finished before the feature shipped created none, so only assessments finished afterwards make questions due.
+  - Only multiple-choice questions are scheduled. The code review and design answers are not.
+  - An item whose snapshot cannot be rebuilt (attempt row gone or not the user's, options missing, not 4 distinct options, correct answer not among them) is pushed 365 days ahead (`ReviewScheduler.UNUSABLE_POSTPONE`) when a session reads it; it is not deleted and a new miss of the same question brings it back. It also stops counting as due.
+  - The start limit is in memory: a restart resets it and ends running review sessions (the next answer gets 409 "replaced").
+  - Two HTTP sessions of one user (two browsers) share no session state. The schedule is protected anyway: an answer is applied only while the item is due, and the `@Version` column settles two writers, so the second answer shows the item's current box and date. Practice and review share one session attribute, so starting one in a tab replaces the other session of that browser session.
+  - Answers are not capped per day (only starts are), as in practice. The key of a question is sent after its answer; the user has seen that question in an assessment already.
+  - The "same question" test is exact on the normalized text (lower case, white space collapsed), so a re-worded question is a different item.
+  - The summary and the due count are not live: the navbar and the dashboard read them when they load.
+  - Checked by compiling and tests only; the page, the navbar number, the dashboard card and the keyboard and screen-reader behaviour were not tried in a browser.
+- Open security points (reviewed 2026-12-22, see the decision of that date):
+  - Any signed-in user can start and stop the global question bank generator (no admin role); `bank.generation.enabled` is the only switch.
+  - No brute-force protection on login (no attempt limit, delay or lockout).
+  - The session cookie has no `Secure` flag; set it when the app is served over HTTPS.
+  - The candidate code runner and its sandbox were not reviewed (see also the first point of this section).
+  - Username enumeration: register answers differently for a taken name.
+  - Registration is open to anyone who can reach the app (no invitation, approval or limit), so every point above and the practice harvesting limit apply to any visitor.
 
 ## 11. Decisions
 
@@ -763,18 +1013,13 @@ the code when this document was created; where the code does not say why, this i
 
 ## 12. Open structural points (for the next decisions)
 
-- **Time not always from `Clock`**: `LearningService.record` (`completedAt`) and `AnswerEvaluation` (`gradedAt`)
-  use `Instant.now()`.
-- **Error handling is per controller**: only `AssessmentController` maps `LlmException`; there is no global
-  `@RestControllerAdvice`, so other failures (for example an unknown user in `LearningService`) return Spring's
-  default error body, not `{"message": ...}`. `advance` answers an unknown `section` value with 409, not 400.
 - **Package cycle** between `assessment` and `learning` (`LearningService` uses `GeneratedAssessment` and
   `Seniority`).
+- **Duplicated topic list**: `PRACTICE_TOPICS` in `PracticeComponent.js` repeats `AssessmentSchema.TOPICS`. `GET /api/bank/stats` already returns topics with counts and could supply the list.
 - **Duplicated level data**: `SENIORITY_LEVELS` in `SeniorityComponent.js` repeats labels and descriptions from
   `Seniority`; only the time limits come from the server.
-- **Unused code**: `Section.next()` and `GET /api/auth/user` are not used.
-- **Manual login** in `AuthController` bypasses Spring Security's session-fixation protection (the session id is
-  not changed at login); CSRF is off for `/api/**` while auth is cookie-based. Worth a security review.
+- **CSRF is off for `/api/**`** while auth is cookie-based; the `SameSite=Lax` session cookie and the session id change at login make up for it. Worth a security review.
+- **Open security points**: no admin role for the bank generator, no login brute-force protection, no `Secure` cookie flag, code-runner sandbox not reviewed, username enumeration on register, open registration (details in section 10).
 
 **2026-12-18: Claude (Anthropic Messages API) replaces the local LM Studio model.**
 - Decision: `LlmClient` calls `POST {llm.base-url}/v1/messages` with Spring `RestClient`; headers `x-api-key` (from env
@@ -867,3 +1112,41 @@ the code when this document was created; where the code does not say why, this i
 - Reason: the user asked for multiple choice only; snippets about Spring Security, Kafka or Docker cannot run in `CodeRunner`, so `SnippetVerifier` could only skip them. The exclusion needs no new mechanism because the code group draws only from themed topics. `topic` is a plain string everywhere, so no migration.
 - Alternatives rejected: snippet questions skipped by the verifier (unproven answer keys); per-level guides (the plan does not hold the level); topic-weighted bank generation (new topics catch up at the normal rate; can be added if they should fill faster).
 - Limits: the bank starts without these topics, so early assessments show them mostly through live generation; guide texts are not tuned against real output.
+
+**2026-12-22: Global error handler and login hardening (commit 62bca6d).** One `ApiExceptionHandler` (`@RestControllerAdvice`) answers `LlmException` (502), an unknown session user (401) and validation errors (400) with `{"message"}`; login changes the session id when a session exists (session fixation); the session cookie is `SameSite=Lax`; time comes from the injected `Clock`; `advance` with an unknown section answers 400 (was 409); `GET /api/auth/user` removed.
+
+**2026-12-22: A result panel shows the graded code review and design (`docs/result-panel-plan.md`).**
+- Decision: new per-part endpoint `GET /api/assessment/results/{id}/review/{key}` over the snapshot already stored (`problem_json`, `details_json`, `answer`), with the line of each planted issue and the earned share computed on the server; a modal (`ResultPanel.js`) opened from each evaluation card once the part is `DONE` or `FAILED`.
+- Reason: the data was already stored, so no migration; the polled `evaluation` endpoint stays small; per part, a pending part cannot lock a finished one; the 0.6 partial share stays in `GradingScores`.
+- Alternatives rejected: extending `evaluation` (every 5 s poll would carry code and answers); one endpoint for both parts (409 would lock the finished one); frontend only (duplicates the score formula, not reusable by a history page); new columns or a table (nothing missing).
+- Limits: older results show "not available"; no entry from past results; the inline lists on the result page remain next to the panel.
+
+**2026-12-22: Sign-in hardening and grading prompt delimiters (security review).**
+- Decision: (1) registration is validated (username 3-50 characters of letters, digits, `.`, `_`, `-`; password 8-72 characters and at most 72 UTF-8 bytes) and errors keep the `{"success": false, "message"}` body with 400; (2) login with a blank username or an empty password answers 401; (3) login removes every attribute of an existing session and then changes the session id; (4) CORS allows only `http://localhost:8090`; (5) the grading prompts put the candidate's text between `<answer-TOKEN>` (and `<code-TOKEN>` for the shown code) with a new random token per call, and `GradingService.neutralize` defuses `<answer` / `<code` tags and the token in that text.
+- Reason: BCrypt only uses the first 72 bytes; an assessment, generation job or focus log left in a session must not pass to the next user of a shared browser; a fixed delimiter lets an answer close the block and write its own instructions to the grader.
+- Alternatives rejected: invalidating the old session at login (the same request needs a session again to hold the new security context, and `changeSessionId()` after clearing the attributes does the job with less to go wrong); only the "treat it as data" sentence in the prompt (an answer can imitate it); refusing answers that contain tags (honest answers about HTML or XML would fail).
+- Limits: still open: any signed-in user can start or stop the global bank generator (no admin role); no brute-force protection on login; the session cookie is not `Secure` (set it when served over HTTPS); the code-runner sandbox was not reviewed; register shows whether a username exists. The delimiters lower the risk of prompt injection in answers, they do not remove it; the score formula stays in Java and the verdicts are per item.
+
+**2026-12-22: Results history on its own pages (step 2a of `docs/phase2-plan.md`).**
+- Decision: `GET /api/learning/results` (list, newest first) and `GET /api/learning/results/{id}` (detail with the saved questions and the answer key) in `LearningController`, both `no-store` and owner only (404 with no body for an unknown id or another user's). New nullable column `question_attempts.options_json` keeps all four options in the order shown, written by `LearningService.record`. Pages `/results` and `/results/:id` (`ResultsHistoryComponent`, `ResultDetailComponent`) reuse the result panel and the evaluation polling instead of changing `AssessmentComponent`. The page URLs `/results/**`, `/progress`, `/practice`, `/review` are registered once in `SpaController` and `SecurityConfig`, so later steps do not touch them; `/progress`, `/practice` and `/review` have no router route yet.
+- Reason: the result page of an assessment is bound to the submit response in memory, so a past result could not be reopened. A question could not be rebuilt from an attempt (only the chosen and correct text were kept); the snapshot of the options fixes that and is what spaced repetition (2d) needs. A bank-id column was not needed: the snapshot also works for live-generated questions and for a retired bank row.
+- Alternatives rejected: reopening a result inside `AssessmentComponent` (it holds the live assessment state); a bank-id column on the attempt (fails for live-generated questions); a new table for the options (one nullable column is enough); sending the answer key in the list (only the detail has it).
+- Limits: no backfill, so older results have `options` null and show only your answer and the correct answer (the page says so); they cannot feed spaced repetition. History loads all of a user's results in one call. The page was checked by compiling and tests only; keyboard order, the screen-reader text of the status cells and the polling were not checked in a browser. The dashboard card and the navbar link are the only entry points.
+
+**2026-12-22: Progress page with trends computed on the fly (step 2b of `docs/phase2-plan.md`).**
+- Decision: `GET /api/learning/trends` (`LearningController`, `no-store`, signed-in user only) returns a `TrendsView` built by the pure class `Trends` from three light queries (result rows, grades without text, attempt topic and outcome). No new table or column. It gives the last 30 assessments with their points and seconds, the mean seconds per section, and every topic with its accuracy, a running-accuracy series and a trend. A trend needs 8 attempts and a change of at least 15 percentage points between the last 5 attempts and the ones before (`UP`, `DOWN`, `FLAT`, else `NONE`). `AssessmentPoints` gives the points, so the weights of each generation of assessment stay in one place; `hasGradedAnswers` and `perQuestion` were added so a result without graded rows is read as 4 points per question and no phantom coding part. `LearningService.results` now reads the newest 100 ids first and then loads those results with their evaluations. The page `/progress` (`ProgressComponent`) draws inline SVG and CSS bars by hand, each with a real table in a `<details>`; series differ by marker shape and line style, and the trend is always a word. `AppNavbar` became a `<header>` with an inner `<nav aria-label="Main">`.
+- Reason: the data is already stored, so nothing new needs saving; selecting only the needed columns keeps question and answer text out of the response and the memory; a running average and the 8-attempt rule keep noisy topics (one attempt per topic per assessment) from showing false trends.
+- Alternatives rejected: a chart library (CDN weight, no build step); loading entities with `AssessmentPoints` on full rows (loads TEXT columns for nothing); a precomputed stats table (more state to keep in step); trend from the last two assessments only (too noisy).
+- Limits: topic stats use all attempts while the charts use the last 30 assessments; the review and design lines are scaled to 30 in the frontend (hardcoded); levels are mixed on one line; `GET /api/learning` still loads all results with their TEXT columns; the results list stops at 100. The page was checked by compiling and tests only; the chart with a screen reader, keyboard order, the `<details>` tables and the header/nav change were not checked in a browser.
+
+**2026-12-22: Practice mode over the question bank (step 2c of `docs/phase2-plan.md`).**
+- Decision: package `practice` with `POST /api/practice/start` and `POST /api/practice/answer`. A start picks up to 20 multiple-choice questions of a level and topics from the bank (`PracticeBank`, `PracticeSelection`): per topic unseen first, then least served, topics taking turns, options shuffled again. No model call. The server keeps a `QuizSession` in the HTTP session (user, id, per question the correct index and explanation) and sends a `QuizView` without any key. The key of a question comes back only in the reply to its answer, once per question. Answered questions are stored as `bank_servings` rows of type `MCP`; assessments read only `MC`, so practising does not change what counts as seen there. A start is refused with 409 while an assessment is in the session, and a user may start `practice.max-starts-per-hour` (30) sessions an hour (429). The shared `QuizRunner` component takes a session and an answer URL, so the review step (2d) can reuse it. `AssessmentSchema` and `AssessmentController.SESSION_KEY` became public for this; `GET /api/learning` now sends `no-store`.
+- Reason: practice shows the explanation after each answer, so the key must stay on the server until then. The bank already holds checked questions, so no generation (and no usage) is needed. A separate serving type keeps assessment freshness (`assessment.bank.max-seen`) unchanged, while the practice order still avoids repeats. The 409 stops a user from meeting assessment questions through practice.
+- Alternatives rejected: sending the keys with the questions and checking in the browser (the key is readable in the network tab); one serving type for both (practice would use up the unseen questions of assessments); a database table for sessions (the HTTP session already holds the assessment, and a practice session is short); a model call per practice question (cost and wait, and the bank exists); saving practice as results (would distort points and trends).
+- Limits: only starts are limited, not answers; a signed-in user can read the whole bank of a level over time, and registration is open. Sessions and the counter are in memory (a restart ends them). A practised question can later appear in an assessment. `PRACTICE_TOPICS` in the frontend repeats `AssessmentSchema.TOPICS`. Checked by compiling and tests only; keyboard, focus and screen-reader behaviour were not tried in a browser.
+
+**2026-12-22: Spaced repetition "Review mistakes" with a Leitner schedule (step 2d of `docs/phase2-plan.md`, closes Phase 2).**
+- Decision: new table `review_items` (entity `ReviewItem`): one row per user and question text, unique on (`user_id`, `content_hash`), with `attempt_id` (no foreign key), `leitner_box` 1 to 5, `due_at`, counters and a `@Version` column (`bigint default 0`). The identity is `QuestionFingerprint` (SHA-256 of the normalized scenario, code and question; the same formula as the bank's content hash, with a parity test). `LearningService.record` registers an `afterCommit` callback that calls `ReviewScheduler.afterRecord`: a wrong or unanswered question creates the item (box 1, due in 1 day) or sends it back to box 1; a correct one moves an existing item up. Gaps are 1, 3, 7, 14 and 30 days (`Leitner`, injected `Clock`). Each write runs in its own `REQUIRES_NEW` transaction; a unique-key or optimistic-lock clash is retried once, and any failure is logged and never loses the result. `GET /api/review/summary`, `POST /api/review/start` and `POST /api/review/answer` (`ReviewController`, package `practice`) build a session from the due items, longest waiting first, out of the attempt snapshots with the options shuffled again, and reuse `QuizSession`, `QuizView` and `QuizRunner` (source `REVIEW`, the shared `quizSession` attribute). The key of a question comes back only in the reply to its answer, with the box and next due time. An answer moves the item only while it is due, and a repeat gets the first result. A snapshot that cannot be rebuilt is pushed 365 days ahead. Starts are limited by `review.max-starts-per-hour` (30; a separate `StartLimiter` from practice). The page is `/review`; the navbar shows the due number and the dashboard has a "Review mistakes" card. Practice answers became idempotent in the same round (a repeat gets 200 with the first result instead of 409 "Already answered."), and the practice start checks its input before the rate limit counts it.
+- Reason: wrong answers should come back until they stick, and the data (options snapshot, wrong flag) was stored by step 2a. A table is needed because a schedule is state that results and attempts do not hold. The text fingerprint finds the same question across assessments, live-generated or from the bank. After-commit and separate transactions keep the saved result safe from a bug in a side feature. The version column and the due check stop two tabs or a double click from moving one item twice. Idempotent answers make a retry after a lost reply harmless.
+- Alternatives rejected: a schedule computed from attempts on every read (slow, and no place to keep the box); a foreign key from the item to the attempt (a pruned attempt would block or cascade; a missing row is skipped instead); keying items on the bank id (live-generated questions have none); writing items inside the submit transaction (a failure would lose the result); a model call to re-ask or explain (no new usage was wanted); removing an item after N correct answers (a question learned long ago could not come back); SM-2 style per-item factors (more state, no gain over five fixed boxes for now); a 409 for a repeated answer (a retry after a lost reply would show an error).
+- Limits: no backfill, so only assessments finished after this step make questions due; only multiple-choice questions; the start limit and sessions are in memory; practice and review share one session attribute; two browsers share no session state (the due check and the version column protect the schedule); answers per day are not capped; an unusable snapshot is postponed a year, not deleted; a re-worded question is a new item. Checked by compiling and tests only; the review page, navbar number, dashboard card, keyboard and screen-reader behaviour were not tried in a browser.

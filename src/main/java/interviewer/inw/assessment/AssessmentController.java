@@ -29,7 +29,8 @@ import java.util.UUID;
 public class AssessmentController {
 
     // Answers stay server-side so the browser never receives the correct options before submitting.
-    private static final String SESSION_KEY = "currentAssessment";
+    /** Also read by practice, which refuses to start while an assessment is running. */
+    public static final String SESSION_KEY = "currentAssessment";
     /**
      * When the candidate left the page during the assessment. Kept apart from {@link StoredAssessment} so a focus
      * report can never overwrite the section state written by a concurrent advance or submit.
@@ -292,7 +293,6 @@ public class AssessmentController {
         return new SubmissionResult(resultId, correct, questions.size(), results, timeUsed, stored.limits(), late,
                 focusLoss, PointsView.of(correct, questions.size()), endedByLeaving);
     }
-
 
     /** Null if {@code stored} is the assessment the request is about, otherwise the error response. */
     private static ResponseEntity<?> checkActive(StoredAssessment stored, String assessmentId) {

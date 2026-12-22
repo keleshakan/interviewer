@@ -87,5 +87,4 @@ public class BankController {
     public ResponseEntity<?> handleUnreadable(HttpMessageNotReadableException e) {
         return ResponseEntity.badRequest().body(Map.of("message", "The request could not be read. Check the levels and targets."));
     }
-
 }

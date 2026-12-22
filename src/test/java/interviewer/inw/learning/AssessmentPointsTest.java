@@ -90,6 +90,21 @@ class AssessmentPointsTest {
         assertThat(AssessmentPoints.total(result)).isEqualTo(35 + 40);
     }
 
+    @Test
+    void aResultWithoutGradedAnswerRowsGetsNoCodingWeights() {
+        AssessmentResult none = result(7);
+        AssessmentResult classicOnly = result(7);
+        classicOnly.addEvaluation(new AnswerEvaluation(AnswerType.CLASSIC, "classic"));
+
+        for (AssessmentResult result : List.of(none, classicOnly)) {
+            assertThat(AssessmentPoints.hasGradedAnswers(result)).isFalse();
+            assertThat(AssessmentPoints.perQuestion(result)).isEqualTo(4);
+        }
+        AssessmentResult oldest = result(7);
+        oldest.addEvaluation(new AnswerEvaluation(AnswerType.CODING, "code"));
+        assertThat(AssessmentPoints.perQuestion(oldest)).isEqualTo(5);
+    }
+
     private static AssessmentResult result(int correct) {
         return new AssessmentResult(null, Seniority.MID, correct, 10, Instant.now());
     }

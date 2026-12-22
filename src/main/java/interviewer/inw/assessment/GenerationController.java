@@ -4,7 +4,6 @@ import jakarta.servlet.http.HttpSession;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -75,7 +74,6 @@ public class GenerationController {
         session.removeAttribute(SESSION_KEY);
         return jobs.cancel(id) ? ResponseEntity.noContent().build() : noJob();
     }
-
 
     static ResponseEntity<?> noJob() {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", NO_JOB));

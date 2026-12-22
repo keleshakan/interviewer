@@ -48,6 +48,13 @@ public class QuestionAttempt {
     @Column(columnDefinition = "TEXT")
     private String explanation;
 
+    /**
+     * All four options in the order they were shown, as a JSON array of strings, so history can rebuild the whole
+     * question. Null in rows saved before it was kept.
+     */
+    @Column(name = "options_json", columnDefinition = "TEXT")
+    private String optionsJson;
+
     protected QuestionAttempt() {
     }
 
@@ -62,6 +69,13 @@ public class QuestionAttempt {
         this.correctAnswer = correctAnswer;
         this.correct = correct;
         this.explanation = explanation;
+    }
+
+    public QuestionAttempt(int questionNumber, String topic, String scenario, String code, String question,
+                           String yourAnswer, String correctAnswer, boolean correct, String explanation,
+                           String optionsJson) {
+        this(questionNumber, topic, scenario, code, question, yourAnswer, correctAnswer, correct, explanation);
+        this.optionsJson = optionsJson;
     }
 
     void setResult(AssessmentResult result) {
@@ -110,5 +124,9 @@ public class QuestionAttempt {
 
     public String getExplanation() {
         return explanation;
+    }
+
+    public String getOptionsJson() {
+        return optionsJson;
     }
 }

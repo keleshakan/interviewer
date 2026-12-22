@@ -19,14 +19,14 @@ import static interviewer.inw.llm.JsonSchemas.string;
  * ({@link MultipleChoiceChecks#lengthProblems}, {@code AssessmentGenerator.toCodeReview} and {@code toDesign}, with a 1.5x
  * tolerance). Property order matters: the model writes the fields in order, so it reasons before it answers.
  */
-final class AssessmentSchema {
+public final class AssessmentSchema {
 
     /**
      * Fixed topic names, so results can be grouped by topic on the "Learn from Mistakes" page
      * (free text gives "Concurrency", "Java Concurrency", "Multithreading", ...).
      * Declared before the schemas, which use it.
      */
-    static final List<String> TOPICS = List.of(
+    public static final List<String> TOPICS = List.of(
             "Java Language", "Collections", "Data Structures & Algorithms", "Web & REST APIs", "Exceptions",
             "Concurrency", "JVM & Performance", "Testing", "Databases & SQL", "Spring & Hibernate", "System Design",
             "Security", "Messaging & Distributed Systems", "Build & DevOps");

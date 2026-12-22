@@ -32,6 +32,12 @@ public interface BankMultipleChoiceRepository extends JpaRepository<BankMultiple
             + "q.timesUsed) from BankMultipleChoice q where q.seniority = :level and q.retired = false")
     List<McRef> refs(@Param("level") Seniority level);
 
+    /** The same projection for practice: one level, only the chosen topics. */
+    @Query("select new interviewer.inw.bank.McRef(q.id, q.questionGroup, q.kind, q.asksWhatIsWrong, q.topic, "
+            + "q.timesUsed) from BankMultipleChoice q where q.seniority = :level and q.topic in :topics "
+            + "and q.retired = false")
+    List<McRef> practiceRefs(@Param("level") Seniority level, @Param("topics") Collection<String> topics);
+
     /** Counts the use of the questions once, atomically. */
     @Modifying
     @Query("update BankMultipleChoice q set q.timesUsed = q.timesUsed + 1, q.lastUsedAt = :now where q.id in :ids")

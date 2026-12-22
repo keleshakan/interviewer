@@ -28,6 +28,12 @@ public class BankServing {
     /** A multiple-choice question; a plain string, so there is no enum constraint to keep in step. */
     static final String MC = "MC";
 
+    /**
+     * A question the user practised. Kept apart from {@link #MC} so practising never counts as "seen" in assessments,
+     * which read only {@link #MC}.
+     */
+    static final String PRACTICE = "MCP";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;

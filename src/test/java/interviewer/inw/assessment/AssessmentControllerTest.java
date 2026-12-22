@@ -280,6 +280,16 @@ class AssessmentControllerTest {
     }
 
     @Test
+    void anUnknownSectionIsABadRequestThatNamesIt() {
+        ResponseEntity<?> response = controller.advance(
+                new AdvanceRequest(assessmentId, "coding", null, null), session);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).isEqualTo(Map.of("message", "Unknown section: coding"));
+        assertThat(stored().section()).isEqualTo(Section.MULTIPLE_CHOICE);
+    }
+
+    @Test
     void aReplacedAssessmentIsRejected() {
         ResponseEntity<?> response = controller.advance(
                 new AdvanceRequest("an-older-id", "mc", List.of(0, 1, 2), null), session);

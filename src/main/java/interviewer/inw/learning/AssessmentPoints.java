@@ -60,6 +60,20 @@ public final class AssessmentPoints {
         return isOldest(result) ? OLDEST_CODING_MAX : ANSWER_MAX;
     }
 
+    /**
+     * True when {@code result} has at least one graded answer row. One without (nothing saved, or only the unscored
+     * classic answer) was never a coding result, so it must not get the coding weights or a phantom graded part.
+     */
+    public static boolean hasGradedAnswers(AssessmentResult result) {
+        return result.getEvaluations().stream().anyMatch(e -> e.getType() != AnswerType.CLASSIC);
+    }
+
+    /** The points of one correct multiple-choice question of {@code result}: 5 in the oldest layout, 4 otherwise. */
+    public static int perQuestion(AssessmentResult result) {
+        return hasGradedAnswers(result) && isOldest(result)
+                ? OLDEST_PER_MULTIPLE_CHOICE_QUESTION : PER_MULTIPLE_CHOICE_QUESTION;
+    }
+
     /** The points of a graded answer of {@code result}, or null until it is graded. */
     public static Integer answer(AssessmentResult result, AnswerEvaluation evaluation) {
         if (evaluation == null || evaluation.getStatus() != GradingStatus.DONE || evaluation.getScore() == null) {

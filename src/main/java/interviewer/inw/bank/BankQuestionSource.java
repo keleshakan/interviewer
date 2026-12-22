@@ -144,7 +144,7 @@ public class BankQuestionSource implements QuestionSource {
     }
 
     /** The options are shuffled again every time, so the same stored question does not keep one answer position. */
-    static MultipleChoiceQuestion toMultipleChoice(BankMultipleChoice row, Random random) {
+    public static MultipleChoiceQuestion toMultipleChoice(BankMultipleChoice row, Random random) {
         List<String> options = new ArrayList<>(row.getWrongAnswers());
         options.add(row.getCorrectAnswer());
         Collections.shuffle(options, random);
