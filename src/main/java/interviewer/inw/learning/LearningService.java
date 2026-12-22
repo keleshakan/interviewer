@@ -4,13 +4,14 @@ import interviewer.inw.assessment.GeneratedAssessment;
 import interviewer.inw.assessment.Seniority;
 import interviewer.inw.learning.LearningOverview.TopicStatus;
 import interviewer.inw.learning.LearningOverview.TopicSummary;
+import interviewer.inw.user.UnknownUserException;
 import interviewer.inw.user.User;
 import interviewer.inw.user.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.time.Instant;
+import java.time.Clock;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -27,13 +28,15 @@ public class LearningService {
     private final AssessmentResultRepository resultRepository;
     private final QuestionAttemptRepository attemptRepository;
     private final UserRepository userRepository;
+    private final Clock clock;
     private final JsonMapper json = JsonMapper.builder().build();
 
     public LearningService(AssessmentResultRepository resultRepository, QuestionAttemptRepository attemptRepository,
-                           UserRepository userRepository) {
+                           UserRepository userRepository, Clock clock) {
         this.resultRepository = resultRepository;
         this.attemptRepository = attemptRepository;
         this.userRepository = userRepository;
+        this.clock = clock;
     }
 
     /**
@@ -54,7 +57,7 @@ public class LearningService {
                        SectionSeconds timeUsed, FocusLoss focusLoss) {
         User user = findUser(username);
         int correct = (int) graded.stream().filter(GradedQuestion::correct).count();
-        AssessmentResult result = new AssessmentResult(user, seniority, correct, graded.size(), Instant.now());
+        AssessmentResult result = new AssessmentResult(user, seniority, correct, graded.size(), clock.instant());
         result.setTimeUsed(timeUsed);
         result.setFocusLoss(focusLoss);
         for (int i = 0; i < graded.size(); i++) {
@@ -104,7 +107,7 @@ public class LearningService {
 
     private User findUser(String username) {
         return userRepository.findByUsername(username)
-                .orElseThrow(() -> new IllegalStateException("Unknown user: " + username));
+                .orElseThrow(() -> new UnknownUserException(username));
     }
 
     private static String optionText(GeneratedAssessment.MultipleChoiceQuestion q, Integer answer) {

@@ -10,6 +10,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class AssessmentPointsTest {
 
+    private static final Instant NOW = Instant.parse("2026-12-21T10:00:00Z");
+
     @Test
     void tenQuestionsAReviewAndADesignMakeOneHundredPoints() {
         assertThat(AssessmentPoints.multipleChoice(7)).isEqualTo(28);
@@ -38,11 +40,11 @@ class AssessmentPointsTest {
         assertThat(AssessmentPoints.gradedTypes(result)).containsExactly(AnswerType.CODE_REVIEW, AnswerType.DESIGN);
         assertThat(AssessmentPoints.total(result)).as("both pending").isNull();
 
-        review.completeOpen(80, "Good.", "[]");
+        review.completeOpen(80, "Good.", "[]", NOW);
         assertThat(AssessmentPoints.total(result)).as("design pending").isNull();
         assertThat(AssessmentPoints.answer(result, review)).isEqualTo(24);
 
-        design.completeOpen(50, "Half.", "[]");
+        design.completeOpen(50, "Half.", "[]", NOW);
         assertThat(AssessmentPoints.total(result)).isEqualTo(28 + 24 + 15);
     }
 
@@ -53,8 +55,8 @@ class AssessmentPointsTest {
         AnswerEvaluation design = new AnswerEvaluation(AnswerType.DESIGN, "design");
         result.addEvaluation(review);
         result.addEvaluation(design);
-        review.completeOpen(100, "Perfect.", "[]");
-        design.fail();
+        review.completeOpen(100, "Perfect.", "[]", NOW);
+        design.fail(NOW);
 
         assertThat(AssessmentPoints.total(result)).isNull();
         assertThat(AssessmentPoints.total(result(10))).as("older result without graded answers").isNull();
@@ -67,8 +69,8 @@ class AssessmentPointsTest {
         AnswerEvaluation second = new AnswerEvaluation(AnswerType.SECOND_CODING, "more code");
         result.addEvaluation(first);
         result.addEvaluation(second);
-        first.complete(80, "Good.");
-        second.complete(50, "Half.");
+        first.complete(80, "Good.", NOW);
+        second.complete(50, "Half.", NOW);
 
         assertThat(AssessmentPoints.gradedTypes(result)).containsExactly(AnswerType.CODING, AnswerType.SECOND_CODING);
         assertThat(AssessmentPoints.answerMax(result)).isEqualTo(30);
@@ -80,7 +82,7 @@ class AssessmentPointsTest {
         AssessmentResult result = result(7);
         AnswerEvaluation coding = new AnswerEvaluation(AnswerType.CODING, "code");
         result.addEvaluation(coding);
-        coding.complete(80, "Good.");
+        coding.complete(80, "Good.", NOW);
 
         // 5 per question and up to 50 for the single coding answer.
         assertThat(AssessmentPoints.gradedTypes(result)).isEqualTo(List.of(AnswerType.CODING));

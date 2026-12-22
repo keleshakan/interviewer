@@ -1,6 +1,7 @@
 package interviewer.inw.bank;
 
 import interviewer.inw.assessment.Seniority;
+import interviewer.inw.config.ApiExceptionHandler;
 import interviewer.inw.llm.LlmException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
@@ -100,7 +101,7 @@ class BankControllerTest {
 
     @Test
     void aMissingClaudeCommandIsA502() {
-        ResponseEntity<?> response = generationController.handleLlmError(new LlmException("not found"));
+        ResponseEntity<?> response = new ApiExceptionHandler().handleLlmError(new LlmException("not found"));
 
         assertThat(response.getStatusCode().value()).isEqualTo(502);
         assertThat(mapper.valueToTree(response.getBody()).path("message").asString()).isEqualTo("not found");

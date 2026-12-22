@@ -1,6 +1,5 @@
 package interviewer.inw.assessment;
 
-import interviewer.inw.llm.LlmException;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -77,10 +76,6 @@ public class GenerationController {
         return jobs.cancel(id) ? ResponseEntity.noContent().build() : noJob();
     }
 
-    @ExceptionHandler(LlmException.class)
-    public ResponseEntity<?> handleLlmError(LlmException e) {
-        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("message", e.getMessage()));
-    }
 
     static ResponseEntity<?> noJob() {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", NO_JOB));

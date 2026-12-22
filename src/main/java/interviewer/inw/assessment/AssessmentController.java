@@ -6,7 +6,6 @@ import interviewer.inw.learning.FocusLoss;
 import interviewer.inw.learning.GradedQuestion;
 import interviewer.inw.learning.LearningService;
 import interviewer.inw.learning.SectionSeconds;
-import interviewer.inw.llm.LlmException;
 import interviewer.inw.user.UserService;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.HttpStatus;
@@ -185,6 +184,9 @@ public class AssessmentController {
             return conflict(ENDED_BY_LEAVING);
         }
         Section section = Section.fromValue(request.section()).orElse(null);
+        if (section == null) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Unknown section: " + request.section()));
+        }
         if (section != stored.section()) {
             return conflict("This section has already ended. Please continue with the "
                     + stored.section().value() + " section.");
@@ -291,10 +293,6 @@ public class AssessmentController {
                 focusLoss, PointsView.of(correct, questions.size()), endedByLeaving);
     }
 
-    @ExceptionHandler(LlmException.class)
-    public ResponseEntity<?> handleLlmError(LlmException e) {
-        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("message", e.getMessage()));
-    }
 
     /** Null if {@code stored} is the assessment the request is about, otherwise the error response. */
     private static ResponseEntity<?> checkActive(StoredAssessment stored, String assessmentId) {

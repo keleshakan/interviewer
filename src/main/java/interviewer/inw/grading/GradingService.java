@@ -19,6 +19,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -66,12 +67,14 @@ public class GradingService {
     private final LlmClient llmClient;
     private final AnswerEvaluationRepository evaluationRepository;
     private final AssessmentResultRepository resultRepository;
+    private final Clock clock;
 
     public GradingService(LlmClient llmClient, AnswerEvaluationRepository evaluationRepository,
-                          AssessmentResultRepository resultRepository) {
+                          AssessmentResultRepository resultRepository, Clock clock) {
         this.llmClient = llmClient;
         this.evaluationRepository = evaluationRepository;
         this.resultRepository = resultRepository;
+        this.clock = clock;
     }
 
     /**
@@ -84,7 +87,7 @@ public class GradingService {
         } catch (RejectedExecutionException e) {
             log.warn("Grading queue is full; the answers of result {} are not graded", resultId);
             List<AnswerEvaluation> evaluations = evaluationRepository.findByResult_Id(resultId);
-            evaluations.forEach(AnswerEvaluation::fail);
+            evaluations.forEach(pending -> pending.fail(clock.instant()));
             evaluationRepository.saveAll(evaluations);
         }
     }
@@ -139,7 +142,7 @@ public class GradingService {
                 }
             } catch (RuntimeException e) {
                 log.warn("Grading the {} answer of result {} failed", evaluation.getType(), resultId, e);
-                evaluation.fail();
+                evaluation.fail(clock.instant());
             }
             evaluationRepository.save(evaluation);
         }
@@ -253,8 +256,8 @@ public class GradingService {
         complete(evaluation, items, grade.feedback().strip());
     }
 
-    private static void complete(AnswerEvaluation evaluation, List<GradedItem> items, String feedback) {
-        evaluation.completeOpen(GradingScores.open(items), feedback, JSON.writeValueAsString(items));
+    private void complete(AnswerEvaluation evaluation, List<GradedItem> items, String feedback) {
+        evaluation.completeOpen(GradingScores.open(items), feedback, JSON.writeValueAsString(items), clock.instant());
     }
 
     private static Map<String, Object> schema(int items) {

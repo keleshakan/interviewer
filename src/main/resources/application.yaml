@@ -27,6 +27,11 @@ spring:
 server:
   # HTTP port of the app (also used by the CORS list in SecurityConfig and the README).
   port: 8090
+  servlet:
+    session:
+      cookie:
+        # The login cookie is not sent with cross-site POSTs, which makes up for CSRF being off on /api/**.
+        same-site: lax
 
 assessment:
   # Time limits are the limits in Seniority.java (20 min multiple choice and 20 min for each of the two coding

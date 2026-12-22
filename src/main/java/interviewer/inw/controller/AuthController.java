@@ -68,6 +68,10 @@ public class AuthController {
                             request.getPassword()
                     )
             );
+            // A new session id at login, so an id planted before login (session fixation) is worthless afterwards.
+            if (httpRequest.getSession(false) != null) {
+                httpRequest.changeSessionId();
+            }
             SecurityContext context = SecurityContextHolder.createEmptyContext();
             context.setAuthentication(auth);
             SecurityContextHolder.setContext(context);
@@ -84,21 +88,6 @@ public class AuthController {
             response.put("message", "Invalid username or password");
             return ResponseEntity.status(401).body(response);
         }
-    }
-
-    @GetMapping("/user")
-    public ResponseEntity<?> getCurrentUser(Authentication authentication) {
-        Map<String, Object> response = new HashMap<>();
-
-        if (authentication != null && authentication.isAuthenticated()) {
-            User user = userService.findByUsername(authentication.getName());
-            response.put("authenticated", true);
-            response.put("username", user.getUsername());
-            return ResponseEntity.ok(response);
-        }
-
-        response.put("authenticated", false);
-        return ResponseEntity.ok(response);
     }
 
     @PostMapping("/logout")

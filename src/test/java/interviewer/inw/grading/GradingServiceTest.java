@@ -17,6 +17,7 @@ import interviewer.inw.user.User;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +40,7 @@ class GradingServiceTest {
             List.of(new RubricItem("Caches hot links", 3), new RubricItem("Explains the key scheme", 1)));
 
     private final FakeLlm llm = new FakeLlm();
-    private final GradingService service = new GradingService(llm, null, null);
+    private final GradingService service = new GradingService(llm, null, null, Clock.systemUTC());
 
     @Test
     void theReviewScoreIsComputedFromTheVerdictsOnThePlantedIssues() {
@@ -104,7 +105,7 @@ class GradingServiceTest {
     @Test
     void theQuestionAndTheVerdictsAreShownOnlyOnceTheAnswerIsGraded() {
         AssessmentResultRepository results = mock(AssessmentResultRepository.class);
-        GradingService viewing = new GradingService(llm, null, results);
+        GradingService viewing = new GradingService(llm, null, results, Clock.systemUTC());
         AssessmentResult result = new AssessmentResult(new User("ada", "x"), Seniority.MID, 6, 10, Instant.now());
         AnswerEvaluation review = new AnswerEvaluation(AnswerType.CODE_REVIEW, "a review");
         AnswerEvaluation design = new AnswerEvaluation(AnswerType.DESIGN, "a design");

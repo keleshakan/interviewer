@@ -1,7 +1,6 @@
 package interviewer.inw.bank;
 
 import interviewer.inw.assessment.Seniority;
-import interviewer.inw.llm.LlmException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -89,8 +88,4 @@ public class BankController {
         return ResponseEntity.badRequest().body(Map.of("message", "The request could not be read. Check the levels and targets."));
     }
 
-    @ExceptionHandler(LlmException.class)
-    public ResponseEntity<?> handleLlmError(LlmException e) {
-        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("message", e.getMessage()));
-    }
 }

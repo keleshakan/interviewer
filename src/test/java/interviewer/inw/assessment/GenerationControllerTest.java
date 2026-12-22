@@ -2,6 +2,7 @@ package interviewer.inw.assessment;
 
 import interviewer.inw.assessment.GenerationJobs.Outcome;
 import interviewer.inw.assessment.GenerationJobs.Start;
+import interviewer.inw.config.ApiExceptionHandler;
 import interviewer.inw.llm.LlmException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -112,7 +113,7 @@ class GenerationControllerTest {
         when(jobs.start(Seniority.MID, null, null)).thenThrow(down);
 
         assertThatThrownBy(() -> controller.start("mid", session, null)).isSameAs(down);
-        ResponseEntity<?> response = controller.handleLlmError(down);
+        ResponseEntity<?> response = new ApiExceptionHandler().handleLlmError(down);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
         assertThat(response.getBody()).isEqualTo(Map.of("message", down.getMessage()));
         assertThat(session.getAttribute(GenerationController.SESSION_KEY)).isNull();

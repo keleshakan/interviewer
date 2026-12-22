@@ -78,16 +78,16 @@ public class AnswerEvaluation {
         this.result = result;
     }
 
-    public void complete(int score, String feedback) {
+    public void complete(int score, String feedback, Instant gradedAt) {
         this.status = GradingStatus.DONE;
         this.score = score;
         this.feedback = feedback;
-        this.gradedAt = Instant.now();
+        this.gradedAt = gradedAt;
     }
 
     /** Graded: {@code detailsJson} says what was found for each planted issue or rubric point. */
-    public void completeOpen(int score, String feedback, String detailsJson) {
-        complete(score, feedback);
+    public void completeOpen(int score, String feedback, String detailsJson, Instant gradedAt) {
+        complete(score, feedback, gradedAt);
         this.detailsJson = detailsJson;
     }
 
@@ -96,9 +96,9 @@ public class AnswerEvaluation {
         this.problemJson = questionJson;
     }
 
-    public void fail() {
+    public void fail(Instant gradedAt) {
         this.status = GradingStatus.FAILED;
-        this.gradedAt = Instant.now();
+        this.gradedAt = gradedAt;
     }
 
     public Long getId() {

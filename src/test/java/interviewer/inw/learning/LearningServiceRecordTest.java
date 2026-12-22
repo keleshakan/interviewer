@@ -10,6 +10,7 @@ import interviewer.inw.user.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,7 +30,7 @@ class LearningServiceRecordTest {
 
     private final AssessmentResultRepository results = mock(AssessmentResultRepository.class);
     private final UserRepository users = mock(UserRepository.class);
-    private final LearningService service = new LearningService(results, null, users);
+    private final LearningService service = new LearningService(results, null, users, Clock.systemUTC());
 
     private AssessmentResult record(CodeReviewQuestion review, String reviewAnswer, String designAnswer) {
         when(users.findByUsername("alice")).thenReturn(Optional.of(new User("alice", "x")));
